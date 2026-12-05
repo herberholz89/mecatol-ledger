@@ -43,6 +43,13 @@
       "when": 1795844964806,
       "tag": "0005_seat_results",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796439274590,
+      "tag": "0006_groups",
+      "breakpoints": true
     }
   ]
 }

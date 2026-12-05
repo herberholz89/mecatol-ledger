@@ -1,4 +1,5 @@
 import { Link, NavLink, Outlet } from 'react-router';
+import { useGroups } from './useGroups.js';
 import { useMe } from './useMe.js';
 
 function UserMenu() {
@@ -23,6 +24,26 @@ function UserMenu() {
   );
 }
 
+/** Picks the group that logging, importing and the "only my games" filters use. Hidden with just one group. */
+function GroupSwitcher() {
+  const { groups, selected, select } = useGroups();
+  if (groups.length < 2 || !selected) return null;
+  return (
+    <select
+      aria-label="Group"
+      className="max-w-36 truncate rounded-md border border-slate-300 bg-transparent px-2 py-1 text-sm sm:max-w-48 dark:border-slate-700 dark:bg-slate-950"
+      value={selected.id}
+      onChange={(e) => select(Number(e.target.value))}
+    >
+      {groups.map((g) => (
+        <option key={g.id} value={g.id}>
+          {g.name}
+        </option>
+      ))}
+    </select>
+  );
+}
+
 const navClass = ({ isActive }: { isActive: boolean }) =>
   `text-sm hover:underline ${isActive ? 'font-medium' : 'text-slate-600 dark:text-slate-400'}`;
 
@@ -36,7 +57,8 @@ export function Layout() {
           <Link to="/" className="shrink-0 font-semibold tracking-tight">
             Mecatol Ledger
           </Link>
-          <div className="shrink-0 sm:order-last">
+          <div className="flex min-w-0 items-center gap-3 sm:order-last sm:shrink-0">
+            <GroupSwitcher />
             <UserMenu />
           </div>
           <nav className="-mx-4 flex w-[calc(100%+2rem)] items-center gap-x-6 overflow-x-auto px-4 py-1 whitespace-nowrap sm:mx-0 sm:w-auto sm:flex-1 sm:overflow-visible sm:px-0">

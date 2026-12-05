@@ -9,12 +9,14 @@ import {
   gamesPageSchema,
   healthResponseSchema,
   meResponseSchema,
+  myGroupSchema,
   rosterPlayerSchema,
   factionStatsDetailSchema,
   factionStatsSchema,
   playerStatsDetailSchema,
   playerStatsSchema,
   statsOverviewSchema,
+  type CreateGame,
   type CreateFaction,
   type CreateFactionAlias,
   type CreatePlayer,
@@ -98,18 +100,15 @@ const json = (method: string, body: unknown): RequestInit => ({ method, body: JS
 
 export const fetchFactions = () => request('/factions', factionSchema.array());
 
+export const fetchMyGroups = () => request('/groups?mine=true', myGroupSchema.array());
+
 export interface PlayersFilter {
-  mine?: boolean;
-  createdBy?: string;
+  groupId?: number;
   claimedBy?: string;
 }
 
 export function fetchPlayers(filter: PlayersFilter = {}): Promise<RosterPlayer[]> {
-  const qs = new URLSearchParams();
-  if (filter.mine) qs.set('mine', 'true');
-  if (filter.createdBy) qs.set('createdBy', filter.createdBy);
-  if (filter.claimedBy) qs.set('claimedBy', filter.claimedBy);
-  return request(`/players${qs.size ? `?${qs}` : ''}`, rosterPlayerSchema.array());
+  return request(`/players${queryString(filter)}`, rosterPlayerSchema.array());
 }
 
 export const fetchPlayer = (id: number) => request(`/players/${id}`, rosterPlayerSchema);
@@ -127,6 +126,7 @@ export interface GamesFilter {
   from?: string | undefined;
   to?: string | undefined;
   mine?: boolean | undefined;
+  groupId?: number | undefined;
 }
 
 /** Query string from a filter object, leaving out unset and false values. Starts with `?` unless empty. */
@@ -147,7 +147,7 @@ export function fetchGames(filter: GamesFilter, offset: number, limit?: number):
 }
 
 export const fetchGame = (id: number) => request(`/games/${id}`, gameDetailSchema);
-export const createGame = (body: GameInput) => request('/games', gameDetailSchema, json('POST', body));
+export const createGame = (body: CreateGame) => request('/games', gameDetailSchema, json('POST', body));
 export const updateGame = (id: number, body: GameInput) => request(`/games/${id}`, gameDetailSchema, json('PUT', body));
 export const deleteGame = (id: number) => request(`/games/${id}`, z.null(), { method: 'DELETE' });
 
@@ -160,6 +160,7 @@ export interface StatsFilter {
   from?: string | undefined;
   to?: string | undefined;
   mine?: boolean | undefined;
+  groupId?: number | undefined;
 }
 
 export const fetchStatsOverview = (f: StatsFilter) => request(`/stats/overview${queryString(f)}`, statsOverviewSchema);
@@ -188,6 +189,7 @@ export const deleteImport = (id: number) => request(`/imports/${id}`, z.null(), 
  * batch is deleted again so the import stays all or nothing.
  */
 export async function importInChunks(
+  groupId: number,
   sourceName: string,
   games: ImportGame[],
   onProgress: (saved: number) => void,
@@ -197,12 +199,12 @@ export async function importInChunks(
   const [first, ...rest] = chunks;
   if (!first) throw new Error('Nothing to import');
 
-  let result = await createImport({ sourceName, games: first });
+  let result = await createImport({ groupId, sourceName, games: first });
   let newPlayers = result.newPlayers;
   onProgress(result.games);
   try {
     for (const chunk of rest) {
-      result = await addImportGames(result.id, { games: chunk });
+      result = await addImportGames(result.id, { groupId, games: chunk });
       newPlayers += result.newPlayers;
       onProgress(result.games);
     }

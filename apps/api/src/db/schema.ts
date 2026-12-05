@@ -55,8 +55,59 @@ export const appUsers = pgTable(
 export type AppUser = typeof appUsers.$inferSelect;
 
 /**
- * A name that appears in games. Each user has their own roster (`created_by`); the same name can
- * exist in different rosters. `user_id` is set when an account claims the player (milestone 6).
+ * A roster: players and games belong to a group, and its members share them. Every user gets a
+ * personal group, backfilled by 0006_groups.sql or created on first use (src/db/groups.ts).
+ */
+export const groups = pgTable(
+  'groups',
+  {
+    id: serial('id').primaryKey(),
+    name: text('name').notNull(),
+    createdBy: uuid('created_by')
+      .notNull()
+      .references(() => appUsers.id),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check('groups_name_check', sql`${t.name} = btrim(${t.name}) and char_length(${t.name}) between 1 and 60`)],
+);
+
+export const groupMembers = pgTable(
+  'group_members',
+  {
+    groupId: integer('group_id')
+      .notNull()
+      .references(() => groups.id, { onDelete: 'cascade' }),
+    userId: uuid('user_id')
+      .notNull()
+      .references(() => appUsers.id),
+    role: text('role', { enum: ['owner', 'member'] }).notNull().default('member'),
+    joinedAt: timestamp('joined_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.groupId, t.userId] }),
+    check('group_members_role_check', sql`${t.role} in ('owner', 'member')`),
+    index('group_members_user_idx').on(t.userId),
+  ],
+);
+
+/** Shareable join links (`/join/:token`). Created here so the schema ships once; used from V2.2. */
+export const groupInvites = pgTable('group_invites', {
+  token: text('token').primaryKey(),
+  groupId: integer('group_id')
+    .notNull()
+    .references(() => groups.id, { onDelete: 'cascade' }),
+  createdBy: uuid('created_by')
+    .notNull()
+    .references(() => appUsers.id),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  revoked: boolean('revoked').notNull().default(false),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+});
+
+/**
+ * A name that appears in games. Players belong to a group; `created_by` is who added them and
+ * decides nothing. The same name can exist in different groups. `user_id` is set when an account
+ * claims the player ("This is me").
  */
 export const players = pgTable(
   'players',
@@ -66,14 +117,17 @@ export const players = pgTable(
     createdBy: uuid('created_by')
       .notNull()
       .references(() => appUsers.id),
+    /** Nullable until 0007: the app always sets it, but the code before 0006 didn't. */
+    groupId: integer('group_id').references(() => groups.id),
     userId: uuid('user_id').references(() => appUsers.id),
     archived: boolean('archived').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    // "Eric" and "eric" can't both be in one roster.
+    // "Eric" and "eric" can't both be in one roster. 0007 moves both unique indexes to group_id.
     uniqueIndex('players_roster_name_unique').on(t.createdBy, sql`lower(${t.name})`),
     uniqueIndex('one_player_per_user').on(t.userId).where(sql`${t.userId} is not null`),
+    index('players_group_idx').on(t.groupId),
     check('players_name_check', sql`${t.name} = btrim(${t.name}) and char_length(${t.name}) between 1 and 40`),
   ],
 );
@@ -107,6 +161,10 @@ export const games = pgTable(
     createdBy: uuid('created_by')
       .notNull()
       .references(() => appUsers.id),
+    /** Nullable until 0007, like players.group_id. Every seat's player is in the same group as its game. */
+    groupId: integer('group_id').references(() => groups.id),
+    /** Who last edited the game; null if nobody has since 0006. */
+    updatedBy: uuid('updated_by').references(() => appUsers.id),
     /** Set for imported games; undoing the import deletes them. */
     importBatchId: integer('import_batch_id').references(() => importBatches.id, { onDelete: 'cascade' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -117,6 +175,7 @@ export const games = pgTable(
     check('games_notes_check', sql`char_length(${t.notes}) <= 2000`),
     index('games_played_on_idx').on(t.playedOn.desc().nullsLast(), t.id.desc()),
     index('games_created_by_idx').on(t.createdBy),
+    index('games_group_idx').on(t.groupId),
     index('games_import_batch_idx').on(t.importBatchId),
   ],
 );

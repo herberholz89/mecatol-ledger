@@ -36,9 +36,9 @@ A stats tracker for Twilight Imperium games. Players log games (players, faction
 - Expected win rate = average of 1 / player count across a player's or faction's games; show it next to actual win rate.
 - Users (logins) are separate from players (names in games). A user can claim a player.
 - Identity lives in Neon's managed `neon_auth` schema. The app's own `app_users` table (id = Neon Auth user id, `uuid`) holds display name and `role`; all user foreign keys point at `app_users`, never into `neon_auth`. Admin checks use `app_users.role`.
-- Users edit/delete only games they created; admins can edit/delete anything and manage factions and aliases.
+- Players and games belong to a group (a roster; every user has a personal one). Members edit any game in their group; the logger, group owners and admins delete. Admins can edit/delete anything and manage factions and aliases. Plan: `docs/V2-PLAN.md`.
 - 30 factions: base (17), Prophecy of Kings (7), Codex (Council Keleres), Thunder's Edge (5). Firmament / Obsidian is **one** faction.
-- Shared playgroup rosters are **v2**, not v1.
+- Shared rosters (groups) are being built in v2 milestones; see `docs/V2-PLAN.md`.
 
 ## Local development
 - `pnpm dev`: Vite dev server proxies `/api` to `wrangler dev`.

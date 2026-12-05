@@ -12,10 +12,10 @@ import { queryKeys } from '../../queries.js';
 export function FactionDetailPage() {
   const id = Number(useParams().id);
   const state = useStatsFilter();
-  const { filter, search, ready } = state;
+  const { filter, query, search, ready } = state;
   const detail = useQuery({
-    queryKey: queryKeys.stats('faction', id, filter),
-    queryFn: () => fetchFactionStatsDetail(id, filter),
+    queryKey: queryKeys.stats('faction', id, query),
+    queryFn: () => fetchFactionStatsDetail(id, query),
     enabled: ready && Number.isInteger(id),
   });
 

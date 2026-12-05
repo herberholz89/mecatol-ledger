@@ -4,6 +4,7 @@ import { Link } from 'react-router';
 import { fetchGames, type GamesFilter } from '../api.js';
 import { formatDate } from '../format.js';
 import { queryKeys } from '../queries.js';
+import { useScopedFilter } from '../useGroups.js';
 import { FormError } from './form.js';
 
 /** Date, winner, winning faction, player count, score and spread; each date links to the game. Phones skip player count and spread. */
@@ -48,10 +49,11 @@ export function GamesTable({ games }: { games: readonly GameSummary[] }) {
 
 /** The newest few games matching a filter, with a link to the full filtered list. */
 export function RecentGames({ filter, limit = 5, enabled = true }: { filter: GamesFilter; limit?: number; enabled?: boolean }) {
+  const { query, ready } = useScopedFilter(filter);
   const games = useQuery({
-    queryKey: [...queryKeys.games, 'recent', filter, limit],
-    queryFn: () => fetchGames(filter, 0, limit),
-    enabled,
+    queryKey: [...queryKeys.games, 'recent', query, limit],
+    queryFn: () => fetchGames(query, 0, limit),
+    enabled: enabled && ready,
   });
   const search = new URLSearchParams();
   for (const [k, v] of Object.entries(filter) as [string, unknown][]) if (v !== undefined && v !== false) search.set(k, String(v));

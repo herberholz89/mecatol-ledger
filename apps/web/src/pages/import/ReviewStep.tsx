@@ -38,6 +38,7 @@ const STATUS_STYLE: Record<ReviewedGame['status'], [string, string]> = {
 };
 
 export function ReviewStep(props: {
+  groupId: number;
   fileName: string;
   drafts: DraftGame[];
   reviewed: ReviewedGame[];
@@ -63,7 +64,7 @@ export function ReviewStep(props: {
   const commit = useMutation({
     mutationFn: () => {
       setSaved(0);
-      return importInChunks(sourceName.trim(), games, setSaved);
+      return importInChunks(props.groupId, sourceName.trim(), games, setSaved);
     },
     onSuccess: (created) => props.onImported(created),
     // A failed import is undone, but players its first chunks added stay in the roster (as with undo).

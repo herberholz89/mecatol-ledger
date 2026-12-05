@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canEditGame, gameInputSchema, gamesQuerySchema, playerNameSchema, topScorers, updatePlayerSchema } from './games.js';
+import { createGameSchema, gameInputSchema, gamesQuerySchema, playerNameSchema, topScorers, updatePlayerSchema } from './games.js';
 
 const base = {
   playedOn: '2026-05-21',
@@ -101,11 +101,12 @@ describe('gamesQuerySchema', () => {
   });
 });
 
-describe('canEditGame', () => {
-  it('lets the creator and admins edit', () => {
-    expect(canEditGame({ id: 'a', role: 'user' }, 'a')).toBe(true);
-    expect(canEditGame({ id: 'b', role: 'user' }, 'a')).toBe(false);
-    expect(canEditGame({ id: 'b', role: 'admin' }, 'a')).toBe(true);
-    expect(canEditGame(null, 'a')).toBe(false);
+describe('createGameSchema', () => {
+  it('needs a group and keeps the game rules', () => {
+    expect(createGameSchema.parse({ ...base, groupId: 3 }).groupId).toBe(3);
+    expect(createGameSchema.safeParse(base).error?.issues.map((i) => i.message)).toEqual(['Pick a group']);
+    expect(createGameSchema.safeParse({ ...base, groupId: 3, winnerPlayerId: 2 }).error?.issues.map((i) => i.message)).toEqual([
+      'The winner must have the most points',
+    ]);
   });
 });

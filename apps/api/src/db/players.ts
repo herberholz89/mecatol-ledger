@@ -1,5 +1,6 @@
 import type { RosterPlayer } from '@mecatol/shared';
 import { HttpError } from '../http-error.js';
+import { getGroupRole, notInGroup } from './groups.js';
 import { isUniqueViolation, rows, type Db, type Queryable } from './sql.js';
 
 interface PlayerRow {
@@ -7,7 +8,8 @@ interface PlayerRow {
   name: string;
   archived: boolean;
   created_by: string;
-  owner_name: string | null;
+  group_id: number | null;
+  group_name: string | null;
   user_id: string | null;
   claimed_by_name: string | null;
   games: number;
@@ -18,25 +20,36 @@ const toPlayer = (r: PlayerRow): RosterPlayer => ({
   name: r.name,
   archived: r.archived,
   createdBy: r.created_by,
-  ownerName: r.owner_name,
+  groupId: r.group_id,
+  groupName: r.group_name,
   userId: r.user_id,
   claimedByName: r.claimed_by_name,
   games: r.games,
 });
 
 /** Columns of a RosterPlayer, from `p` (players or a CTE of updated rows). Use with PLAYER_JOINS. */
-const PLAYER_COLUMNS = `p.id, p.name, p.archived, p.created_by, u.display_name as owner_name, p.user_id,
+const PLAYER_COLUMNS = `p.id, p.name, p.archived, p.created_by, p.group_id, g.name as group_name, p.user_id,
   cu.display_name as claimed_by_name,
   (select count(*) from game_players gp where gp.player_id = p.id)::int as games`;
-const PLAYER_JOINS = 'join app_users u on u.id = p.created_by left join app_users cu on cu.id = p.user_id';
+const PLAYER_JOINS = 'left join groups g on g.id = p.group_id left join app_users cu on cu.id = p.user_id';
 
-/** All players, one roster, or the player an account claimed. Sorted by name, ignoring case. */
+/** All players, or one group's, everyone in a user's groups, those a user added, or the one they claimed. Sorted by name, ignoring case. */
 export async function listPlayers(
   db: Queryable,
-  filter: { createdBy?: string | undefined; claimedBy?: string | undefined } = {},
+  filter: {
+    groupId?: number | undefined;
+    /** A user id: players in any group they're in. */
+    memberId?: string | undefined;
+    createdBy?: string | undefined;
+    claimedBy?: string | undefined;
+  } = {},
 ): Promise<RosterPlayer[]> {
   const conditions: string[] = [];
-  const values: string[] = [];
+  const values: unknown[] = [];
+  if (filter.groupId !== undefined) conditions.push(`p.group_id = $${values.push(filter.groupId)}`);
+  if (filter.memberId) {
+    conditions.push(`p.group_id in (select group_id from group_members where user_id = $${values.push(filter.memberId)})`);
+  }
   if (filter.createdBy) conditions.push(`p.created_by = $${values.push(filter.createdBy)}`);
   if (filter.claimedBy) conditions.push(`p.user_id = $${values.push(filter.claimedBy)}`);
   const where = conditions.length ? `where ${conditions.join(' and ')}` : '';
@@ -54,26 +67,31 @@ export async function getPlayer(db: Queryable, id: number): Promise<RosterPlayer
 }
 
 const duplicateName = (name: string, existing?: RosterPlayer) =>
-  new HttpError(409, `${name} is already in this roster`, existing ? { player: existing } : {});
+  new HttpError(409, `${name} is already in this group`, existing ? { player: existing } : {});
 
-/** Adds a player to `createdBy`'s roster. 409 (with the existing player) if the name is taken, ignoring case. */
-export async function createPlayer(db: Queryable, createdBy: string, name: string): Promise<RosterPlayer> {
+/**
+ * Adds a player to a group `createdBy` is in. 409 (with the existing player) if the name is taken,
+ * ignoring case. `on conflict` names no columns so it works before and after 0007 moves the unique
+ * index from created_by to group_id.
+ */
+export async function createPlayer(db: Queryable, createdBy: string, groupId: number, name: string): Promise<RosterPlayer> {
+  if (!(await getGroupRole(db, groupId, createdBy))) throw notInGroup();
   const [row] = await rows<PlayerRow>(
     db,
     `with p as (
-       insert into players (name, created_by) values ($1, $2)
-       on conflict (created_by, lower(name)) do nothing
+       insert into players (name, created_by, group_id) values ($1, $2, $3)
+       on conflict do nothing
        returning *
      )
      select ${PLAYER_COLUMNS} from p ${PLAYER_JOINS}`,
-    [name, createdBy],
+    [name, createdBy, groupId],
   );
   if (row) return toPlayer(row);
   const [existing] = await rows<PlayerRow>(
     db,
     `select ${PLAYER_COLUMNS} from players p ${PLAYER_JOINS}
-     where p.created_by = $1 and lower(p.name) = lower($2)`,
-    [createdBy, name],
+     where p.group_id = $1 and lower(p.name) = lower($2)`,
+    [groupId, name],
   );
   throw duplicateName(name, existing && toPlayer(existing));
 }
@@ -140,12 +158,12 @@ export async function unclaimPlayer(db: Queryable, id: number): Promise<RosterPl
 }
 
 /**
- * Moves every seat of `from` to `into` (same roster) and deletes `from`, in one transaction.
+ * Moves every seat of `from` to `into` (same group) and deletes `from`, in one transaction.
  * A claim on `from` moves to `into`. 409 if both played in the same game, or both are claimed.
  */
 export async function mergePlayers(db: Db, from: RosterPlayer, into: RosterPlayer): Promise<RosterPlayer> {
   if (from.id === into.id) throw new HttpError(400, "Can't merge a player into itself");
-  if (from.createdBy !== into.createdBy) throw new HttpError(400, 'Only players in the same roster can be merged');
+  if (from.groupId === null || from.groupId !== into.groupId) throw new HttpError(400, 'Only players in the same group can be merged');
   if (from.userId !== null && into.userId !== null) {
     throw new HttpError(409, 'Both players are claimed by different accounts. Remove one claim first.');
   }
@@ -164,8 +182,8 @@ export async function mergePlayers(db: Db, from: RosterPlayer, into: RosterPlaye
     await db.batch([
       {
         text: `update game_players set player_id = $2 where player_id = $1
-               and exists (select 1 from players where id = $2 and created_by = $3)`,
-        values: [from.id, into.id, from.createdBy],
+               and exists (select 1 from players where id = $2 and group_id = $3)`,
+        values: [from.id, into.id, from.groupId],
       },
       ...(claim === null
         ? []
@@ -178,9 +196,9 @@ export async function mergePlayers(db: Db, from: RosterPlayer, into: RosterPlaye
             { text: 'update players set user_id = $2 where id = $1 and user_id is null', values: [into.id, claim] },
           ]),
       {
-        text: `delete from players where id = $1 and created_by = $2
-               and exists (select 1 from players where id = $3 and created_by = $2)`,
-        values: [from.id, from.createdBy, into.id],
+        text: `delete from players where id = $1 and group_id = $2
+               and exists (select 1 from players where id = $3 and group_id = $2)`,
+        values: [from.id, from.groupId, into.id],
       },
     ]);
   } catch (err) {

@@ -1,6 +1,7 @@
-import type { GameDetail, GameInput, GamesPage, GamesQuery, GameSummary, SeatInput } from '@mecatol/shared';
+import { canEditGame, type CreateGame, type GameDetail, type GameInput, type GamesPage, type GamesQuery, type GameSummary, type GroupRole, type SeatInput } from '@mecatol/shared';
 import type { AppUser } from './schema.js';
 import { forbidden, HttpError, notFound } from '../http-error.js';
+import { notInGroup } from './groups.js';
 import { iso, rows, type Db, type Queryable } from './sql.js';
 
 interface SummaryRow {
@@ -22,7 +23,11 @@ interface SummaryRow {
 
 interface DetailRow extends SummaryRow {
   notes: string | null;
+  group_id: number | null;
+  group_name: string | null;
   updated_at: Date | string;
+  updated_by: string | null;
+  updated_by_name: string | null;
   seats: {
     player_id: number;
     player_name: string;
@@ -79,7 +84,7 @@ function toSummary(r: SummaryRow): GameSummary {
   };
 }
 
-/** Newest first (undated games last). `userId` is required when `query.mine` is set. */
+/** Newest first (undated games last). `userId` is required when `query.mine` or `query.me` is set. */
 export async function listGames(db: Queryable, query: GamesQuery, userId: string | null): Promise<GamesPage> {
   const where: string[] = [];
   const values: unknown[] = [];
@@ -96,12 +101,19 @@ export async function listGames(db: Queryable, query: GamesQuery, userId: string
   if (query.playerCount !== undefined) where.push(`gs.player_count = ${param(query.playerCount)}`);
   if (query.from !== undefined) where.push(`gs.played_on >= ${param(query.from)}::date`);
   if (query.to !== undefined) where.push(`gs.played_on <= ${param(query.to)}::date`);
-  if (query.mine) {
+  if (query.groupId !== undefined) where.push(`g.group_id = ${param(query.groupId)}`);
+  if (query.mine || query.me) {
     if (!userId) throw new HttpError(401, 'Not signed in');
-    where.push(`gs.created_by = ${param(userId)}`);
+    const user = param(userId);
+    if (query.mine) where.push(`g.group_id in (select group_id from group_members where user_id = ${user})`);
+    if (query.me) {
+      where.push(`exists (select 1 from game_players x join players xp on xp.id = x.player_id
+                          where x.game_id = gs.game_id and xp.user_id = ${user})`);
+    }
   }
   // Fetch one extra row to know whether there's another page.
-  const sql = `select ${SUMMARY_COLUMNS} from game_summary gs ${SUMMARY_JOINS} ${where.length ? `where ${where.join(' and ')}` : ''} ${ORDER}
+  const sql = `select ${SUMMARY_COLUMNS} from game_summary gs join games g on g.id = gs.game_id ${SUMMARY_JOINS}
+    ${where.length ? `where ${where.join(' and ')}` : ''} ${ORDER}
     limit ${param(query.limit + 1)} offset ${param(query.offset)}`;
   const result = await rows<SummaryRow>(db, sql, values);
   const hasMore = result.length > query.limit;
@@ -114,8 +126,11 @@ export async function listGames(db: Queryable, query: GamesQuery, userId: string
 export async function getGame(db: Queryable, id: number): Promise<GameDetail | undefined> {
   const [row] = await rows<DetailRow>(
     db,
-    `select ${SUMMARY_COLUMNS}, g.notes, g.updated_at, ${SEATS_JSON} as seats
+    `select ${SUMMARY_COLUMNS}, g.notes, g.group_id, gr.name as group_name,
+            g.updated_at, g.updated_by, uu.display_name as updated_by_name, ${SEATS_JSON} as seats
      from game_summary gs join games g on g.id = gs.game_id ${SUMMARY_JOINS}
+     left join groups gr on gr.id = g.group_id
+     left join app_users uu on uu.id = g.updated_by
      where gs.game_id = $1`,
     [id],
   );
@@ -123,7 +138,9 @@ export async function getGame(db: Queryable, id: number): Promise<GameDetail | u
   return {
     ...toSummary(row),
     notes: row.notes,
+    group: row.group_id === null || row.group_name === null ? null : { id: row.group_id, name: row.group_name },
     updatedAt: iso(row.updated_at),
+    updatedBy: row.updated_by === null ? null : { id: row.updated_by, displayName: row.updated_by_name },
     seats: row.seats.map((s) => ({
       player: { id: s.player_id, name: s.player_name, archived: s.player_archived },
       faction: { id: s.faction_id, name: s.faction_name, archived: s.faction_archived },
@@ -134,36 +151,53 @@ export async function getGame(db: Queryable, id: number): Promise<GameDetail | u
 }
 
 interface WriteContext {
-  /** The existing game's creator; null for a new game or a missing one. */
-  game_owner: string | null;
-  players: { id: number; name: string; archived: boolean; created_by: string }[] | null;
+  /** False when editing a game that doesn't exist. */
+  found: boolean;
+  /** The game's group (for a new game, the one asked for). */
+  group_id: number | null;
+  /** The user's role in that group; null if they aren't in it. */
+  role: GroupRole | null;
+  players: { id: number; name: string; archived: boolean; group_id: number | null }[] | null;
   factions: { id: number; name: string; archived: boolean }[] | null;
   previous: { player_id: number; faction_id: number }[] | null;
 }
 
-/** Everything a write needs to check, in one round trip. `gameId` is null for a new game. */
-async function loadWriteContext(db: Queryable, seats: SeatInput[], gameId: number | null): Promise<WriteContext> {
+/** Everything a write needs to check, in one round trip: for an existing game, or a new one in a group. */
+async function loadWriteContext(
+  db: Queryable,
+  userId: string,
+  seats: SeatInput[],
+  target: { gameId: number } | { groupId: number },
+): Promise<WriteContext> {
+  const gameId = 'gameId' in target ? target.gameId : null;
+  const newGroupId = 'groupId' in target ? target.groupId : null;
   const [ctx] = await rows<WriteContext>(
     db,
-    `select
-       (select created_by from games where id = $3) as game_owner,
-       (select json_agg(json_build_object('id', id, 'name', name, 'archived', archived, 'created_by', created_by))
+    `with t as (
+       select group_id from games where id = $3
+       union all select $4::int where $4::int is not null
+     )
+     select
+       exists (select 1 from t) as found,
+       (select group_id from t) as group_id,
+       (select m.role from group_members m join t using (group_id) where m.user_id = $5) as role,
+       (select json_agg(json_build_object('id', id, 'name', name, 'archived', archived, 'group_id', group_id))
           from players where id = any($1::int[])) as players,
        (select json_agg(json_build_object('id', id, 'name', name, 'archived', archived))
           from factions where id = any($2::int[])) as factions,
        (select json_agg(json_build_object('player_id', player_id, 'faction_id', faction_id))
           from game_players where game_id = $3) as previous`,
-    [seats.map((s) => s.playerId), seats.map((s) => s.factionId), gameId],
+    [seats.map((s) => s.playerId), seats.map((s) => s.factionId), gameId, newGroupId, userId],
   );
   if (!ctx) throw new Error('write context query returned no row');
   return ctx;
 }
 
 /**
- * Checks that every seat's player is in the owner's roster and every faction exists. Archived
+ * Checks that every seat's player is in the game's group and every faction exists. Archived
  * players and factions are refused unless they were already in the game being edited.
  */
-function checkSeatRefs(ctx: WriteContext, ownerId: string, seats: SeatInput[]): void {
+function checkSeatRefs(ctx: WriteContext, seats: SeatInput[]): void {
   const playerById = new Map((ctx.players ?? []).map((p) => [p.id, p]));
   const factionById = new Map((ctx.factions ?? []).map((f) => [f.id, f]));
   const hadPlayer = new Set((ctx.previous ?? []).map((p) => p.player_id));
@@ -174,7 +208,7 @@ function checkSeatRefs(ctx: WriteContext, ownerId: string, seats: SeatInput[]): 
 
   seats.forEach((seat, i) => {
     const player = playerById.get(seat.playerId);
-    if (!player || player.created_by !== ownerId) throw issue(i, 'playerId', "That player isn't in this game's roster");
+    if (!player || player.group_id !== ctx.group_id) throw issue(i, 'playerId', "That player isn't in this game's group");
     if (player.archived && !hadPlayer.has(player.id)) throw issue(i, 'playerId', `${player.name} is archived`);
     const faction = factionById.get(seat.factionId);
     if (!faction) throw issue(i, 'factionId', 'Unknown faction');
@@ -190,71 +224,80 @@ const seatArrays = (game: GameInput) => [
 ];
 
 /**
- * Seats must use the creator's roster. The game and its seats are inserted by one statement, so
+ * Logs a game in a group the user is in, with that group's players. The game and its seats are inserted by one statement, so
  * they're atomic without a transaction (data-modifying CTEs). Returns the new game id.
  */
-export async function createGame(db: Queryable, user: AppUser, game: GameInput): Promise<number> {
-  checkSeatRefs(await loadWriteContext(db, game.seats, null), user.id, game.seats);
+export async function createGame(db: Queryable, user: AppUser, game: CreateGame): Promise<number> {
+  const ctx = await loadWriteContext(db, user.id, game.seats, { groupId: game.groupId });
+  if (!ctx.role) throw notInGroup();
+  checkSeatRefs(ctx, game.seats);
   const [row] = await rows<{ id: number }>(
     db,
     `with g as (
-       insert into games (played_on, vp_target, ended_early, notes, created_by)
-       values ($1, $2, $3, $4, $5) returning id
+       insert into games (played_on, vp_target, ended_early, notes, created_by, group_id)
+       values ($1, $2, $3, $4, $5, $10) returning id
      ), seats as (
        insert into game_players (game_id, player_id, faction_id, points, is_winner)
        select g.id, s.player_id, s.faction_id, s.points, s.player_id = $6
        from g, unnest($7::int[], $8::int[], $9::int[]) as s(player_id, faction_id, points)
      )
      select id from g`,
-    [game.playedOn, game.vpTarget, game.endedEarly, game.notes, user.id, game.winnerPlayerId, ...seatArrays(game)],
+    [game.playedOn, game.vpTarget, game.endedEarly, game.notes, user.id, game.winnerPlayerId, ...seatArrays(game), game.groupId],
   );
   if (!row) throw new Error('insert into games returned no row');
   return row.id;
 }
 
 /**
- * Owner or admin only. Replaces all seats. Seats must use the roster of the game's creator, so an
- * admin editing someone else's game picks from that person's roster.
+ * Any member of the game's group, or an admin. Replaces all seats, which must use the group's
+ * players. The game stays in its group, and `created_by` stays whoever logged it.
  *
  * The update, seat delete and seat insert run as one batch (an HTTP transaction). They can't be one
  * statement: CTE parts run in no fixed order, so re-inserting a seat key the same statement deletes
- * could collide. Each statement repeats `id = $1 and created_by = $2`, so a game deleted after the
+ * could collide. Each statement repeats `id = $1` and the group, so a game deleted or moved after the
  * checks above leaves the batch doing nothing and the route answers 404.
  */
 export async function updateGame(db: Db, id: number, user: AppUser, game: GameInput): Promise<void> {
-  const ctx = await loadWriteContext(db, game.seats, id);
-  const ownerId = ctx.game_owner;
-  if (!ownerId) throw notFound('Game');
-  if (user.role !== 'admin' && ownerId !== user.id) throw forbidden('Only the person who logged this game or an admin can change it');
-  checkSeatRefs(ctx, ownerId, game.seats);
+  const ctx = await loadWriteContext(db, user.id, game.seats, { gameId: id });
+  if (!ctx.found) throw notFound('Game');
+  if (!canEditGame(user, ctx.role)) throw forbidden("Only members of this game's group or an admin can change it");
+  checkSeatRefs(ctx, game.seats);
 
-  const target = 'select id from games where id = $1 and created_by = $2';
+  const groupId = ctx.group_id;
+  const target = 'select id from games where id = $1 and group_id is not distinct from $2::int';
   await db.batch([
     {
-      text: `update games set played_on = $3, vp_target = $4, ended_early = $5, notes = $6, updated_at = now()
+      text: `update games set played_on = $3, vp_target = $4, ended_early = $5, notes = $6,
+               updated_at = now(), updated_by = $7
              where id in (${target})`,
-      values: [id, ownerId, game.playedOn, game.vpTarget, game.endedEarly, game.notes],
+      values: [id, groupId, game.playedOn, game.vpTarget, game.endedEarly, game.notes, user.id],
     },
-    { text: `delete from game_players where game_id in (${target})`, values: [id, ownerId] },
+    { text: `delete from game_players where game_id in (${target})`, values: [id, groupId] },
     {
       text: `insert into game_players (game_id, player_id, faction_id, points, is_winner)
              select t.id, s.player_id, s.faction_id, s.points, s.player_id = $3
              from (${target}) t, unnest($4::int[], $5::int[], $6::int[]) as s(player_id, faction_id, points)`,
-      values: [id, ownerId, game.winnerPlayerId, ...seatArrays(game)],
+      values: [id, groupId, game.winnerPlayerId, ...seatArrays(game)],
     },
   ]);
 }
 
-/** Owner or admin only. Seats go with the game (on delete cascade). */
+/** The member who logged it, a group owner, or an admin (canDeleteGame in SQL). Seats go with the game (on delete cascade). */
 export async function deleteGame(db: Queryable, id: number, user: AppUser): Promise<void> {
   const [row] = await rows<{ deleted: boolean | null }>(
     db,
-    `with target as (select id, created_by from games where id = $1),
-          del as (delete from games g using target t
-                  where g.id = t.id and ($2::boolean or t.created_by = $3) returning g.id)
+    `with target as (
+       select g.id, g.created_by, m.role
+       from games g left join group_members m on m.group_id = g.group_id and m.user_id = $3
+       where g.id = $1
+     ), del as (
+       delete from games g using target t
+       where g.id = t.id and ($2::boolean or t.role = 'owner' or (t.role = 'member' and t.created_by = $3))
+       returning g.id
+     )
      select (select count(*) from del) > 0 as deleted from target`,
     [id, user.role === 'admin', user.id],
   );
   if (!row) throw notFound('Game');
-  if (!row.deleted) throw forbidden('Only the person who logged this game or an admin can delete it');
+  if (!row.deleted) throw forbidden('Only the person who logged this game, a group owner or an admin can delete it');
 }

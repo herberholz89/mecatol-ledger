@@ -7,6 +7,7 @@ import { FormError, inputClass } from '../components/form.js';
 import { GamesTable } from '../components/GamesTable.js';
 import { playerLabels } from '../format.js';
 import { queryKeys, useFactions, usePlayers } from '../queries.js';
+import { useMineLabel, useScopedFilter } from '../useGroups.js';
 import { useMe } from '../useMe.js';
 
 const FILTER_KEYS = ['playerId', 'factionId', 'playerCount', 'from', 'to', 'mine'] as const;
@@ -40,12 +41,15 @@ export function GamesPage() {
   const me = useMe();
   const [params, setParams] = useSearchParams();
   const filter = readFilter(params);
+  const { query, ready } = useScopedFilter(filter);
+  const mineLabel = useMineLabel();
   const players = usePlayers();
   const factions = useFactions();
   const labels = playerLabels(players.data ?? []);
   const games = useInfiniteQuery({
-    queryKey: [...queryKeys.games, filter],
-    queryFn: ({ pageParam }) => fetchGames(filter, pageParam),
+    queryKey: [...queryKeys.games, query],
+    queryFn: ({ pageParam }) => fetchGames(query, pageParam),
+    enabled: ready,
     initialPageParam: 0,
     getNextPageParam: (last) => last.nextOffset,
   });
@@ -117,7 +121,7 @@ export function GamesPage() {
           {me.data && (
             <label className="flex items-center gap-2">
               <input type="checkbox" className="size-4" checked={!!filter.mine} onChange={(e) => set('mine', e.target.checked ? 'true' : '')} />
-              Only games I logged
+              {mineLabel}
             </label>
           )}
           {hasFilters && (

@@ -7,8 +7,8 @@ import { queryKeys } from '../../queries.js';
 
 export function PlayersPage() {
   const state = useStatsFilter();
-  const { filter, search, hasFilters, ready } = state;
-  const stats = useQuery({ queryKey: queryKeys.stats('players', filter), queryFn: () => fetchPlayerStats(filter), enabled: ready });
+  const { query, search, hasFilters, ready } = state;
+  const stats = useQuery({ queryKey: queryKeys.stats('players', query), queryFn: () => fetchPlayerStats(query), enabled: ready });
   const labels = playerLabels((stats.data ?? []).map((r) => r.player));
 
   return (

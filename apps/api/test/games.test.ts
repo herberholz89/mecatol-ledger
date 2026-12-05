@@ -1,4 +1,4 @@
-import { gameDetailSchema, gameInputSchema, gamesPageSchema, playerSchema, type GameInputDraft, type Player } from '@mecatol/shared';
+import { gameDetailSchema, gameInputSchema, gamesPageSchema, myGroupSchema, playerSchema, type CreateGameDraft, type Player } from '@mecatol/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app.js';
 import { updateGame } from '../src/db/games.js';
@@ -53,6 +53,14 @@ async function call(method: string, path: string, opts: { as?: Who; body?: unkno
   return { status: res.status, body: text ? (JSON.parse(text) as unknown) : null };
 }
 
+/** Each user's personal group, created by the first `GET /groups`. */
+const groupOf = {} as Record<Who, number>;
+async function loadGroups(...users: Who[]) {
+  for (const who of users) {
+    groupOf[who] = must(myGroupSchema.array().parse((await call('GET', '/groups?mine=true', { as: who })).body)[0]).id;
+  }
+}
+
 const errorOf = (body: unknown) => (body as { error: string }).error;
 const issuePaths = (body: unknown) => ((body as { issues?: { path: (string | number)[] }[] }).issues ?? []).map((i) => i.path.join('.'));
 
@@ -68,12 +76,13 @@ describe.skipIf(!TEST_DATABASE_URL)('players and games API', () => {
     await resetDatabase();
     const { rows } = await testPool().query<{ id: number; name: string }>('select id, name from factions');
     for (const r of rows) f[r.name] = r.id;
-    for (const who of ['ana', 'ben', 'boss'] as const) await call('GET', '/me', { as: who });
+    await loadGroups('ana', 'ben', 'boss');
   });
 
   afterAll(closeTestPool);
 
-  const game = (over: Partial<GameInputDraft> = {}): GameInputDraft => ({
+  const game = (over: Partial<CreateGameDraft> = {}): CreateGameDraft => ({
+    groupId: groupOf.ana,
     playedOn: '2026-05-21',
     vpTarget: 10,
     endedEarly: false,
@@ -99,26 +108,26 @@ describe.skipIf(!TEST_DATABASE_URL)('players and games API', () => {
       expect((await call('POST', '/players', { body: { name: 'X' } })).status).toBe(401);
     });
 
-    it('creates players in your own roster, trimming names', async () => {
+    it('creates players in your own group, trimming names', async () => {
       for (const name of ['Cody', ' Marcus ', 'Eric', 'Jess']) {
-        const res = await call('POST', '/players', { as: 'ana', body: { name } });
+        const res = await call('POST', '/players', { as: 'ana', body: { groupId: groupOf.ana, name } });
         expect(res.status).toBe(201);
         const p = playerSchema.parse(res.body);
         anaRoster[p.name] = p;
       }
       expect(Object.keys(anaRoster)).toEqual(['Cody', 'Marcus', 'Eric', 'Jess']);
-      const res = await call('POST', '/players', { as: 'ben', body: { name: 'Eric' } });
+      const res = await call('POST', '/players', { as: 'ben', body: { groupId: groupOf.ben, name: 'Eric' } });
       expect(res.status).toBe(201);
       benEric = playerSchema.parse(res.body);
     });
 
-    it('refuses the same name twice in one roster, ignoring case, and returns the existing player', async () => {
-      const res = await call('POST', '/players', { as: 'ana', body: { name: 'eric' } });
+    it('refuses the same name twice in one group, ignoring case, and returns the existing player', async () => {
+      const res = await call('POST', '/players', { as: 'ana', body: { groupId: groupOf.ana, name: 'eric' } });
       expect(res.status).toBe(409);
       expect((res.body as { player: Player }).player.id).toBe(ana('Eric').id);
     });
 
-    it('lists everyone publicly, or just your roster with mine=true', async () => {
+    it("lists everyone publicly, or your groups' players with mine=true, or one group's", async () => {
       const all = playerSchema.array().parse((await call('GET', '/players')).body);
       expect(all.map((p) => p.name)).toEqual(['Cody', 'Eric', 'Eric', 'Jess', 'Marcus']);
       const mine = playerSchema.array().parse((await call('GET', '/players?mine=true', { as: 'ben' })).body);
@@ -126,9 +135,11 @@ describe.skipIf(!TEST_DATABASE_URL)('players and games API', () => {
       expect((await call('GET', '/players?mine=true')).status).toBe(401);
       const byOwner = playerSchema.array().parse((await call('GET', `/players?createdBy=${USERS.ana}`)).body);
       expect(byOwner).toHaveLength(4);
+      const byGroup = playerSchema.array().parse((await call('GET', `/players?groupId=${groupOf.ben}`)).body);
+      expect(byGroup.map((p) => p.id)).toEqual([benEric.id]);
     });
 
-    it('lets only the roster owner or an admin rename or archive', async () => {
+    it('lets only group members or an admin rename or archive', async () => {
       const id = ana('Jess').id;
       expect((await call('PATCH', `/players/${id}`, { as: 'ben', body: { name: 'Nope' } })).status).toBe(403);
       expect((await call('PATCH', `/players/${id}`, { as: 'ana', body: { name: 'Cody' } })).status).toBe(409);
@@ -174,7 +185,7 @@ describe.skipIf(!TEST_DATABASE_URL)('players and games API', () => {
       expect((await call('POST', '/games', { as: 'ana', body: { ...tie, endedEarly: true } })).status).toBe(201);
     });
 
-    it("refuses players from someone else's roster and archived players", async () => {
+    it("refuses players from another group and archived players", async () => {
       const seats = [seatAt(0), { playerId: benEric.id, factionId: fid('Winnu'), points: 3 }];
       const res = await call('POST', '/games', { as: 'ana', body: game({ seats }) });
       expect(res.status).toBe(400);
@@ -191,7 +202,7 @@ describe.skipIf(!TEST_DATABASE_URL)('players and games API', () => {
       expect((await call('GET', '/games/abc')).status).toBe(404);
     });
 
-    it('lets the creator edit, replacing the seats', async () => {
+    it('lets a member edit, replacing the seats', async () => {
       const seats = [
         { playerId: ana('Marcus').id, factionId: fid('Nekro Virus'), points: 12 },
         { playerId: ana('Cody').id, factionId: fid('Arborec'), points: 9 },
@@ -206,7 +217,7 @@ describe.skipIf(!TEST_DATABASE_URL)('players and games API', () => {
       expect(gameDetailSchema.parse(res.body).seats.map((s) => s.player.name)).toEqual(['Marcus', 'Cody', 'Eric']);
     });
 
-    it("stops other users editing or deleting; admins can, using the creator's roster", async () => {
+    it("stops people outside the group editing or deleting; admins can, using the group's players", async () => {
       expect((await call('PUT', `/games/${gameId}`, { as: 'ben', body: game() })).status).toBe(403);
       expect((await call('DELETE', `/games/${gameId}`, { as: 'ben' })).status).toBe(403);
       const bossSeats = [seatAt(0), { playerId: benEric.id, factionId: fid('Winnu'), points: 1 }];
@@ -224,9 +235,9 @@ describe.skipIf(!TEST_DATABASE_URL)('players and games API', () => {
     });
 
     it('filters and pages the list, newest first with undated games last', async () => {
-      await call('POST', '/games', { as: 'ben', body: game({ seats: [
+      await call('POST', '/games', { as: 'ben', body: game({ groupId: groupOf.ben, seats: [
         { playerId: benEric.id, factionId: fid('Winnu'), points: 10 },
-        { playerId: (await call('POST', '/players', { as: 'ben', body: { name: 'Zed' } }) as { body: Player }).body.id, factionId: fid('Arborec'), points: 2 },
+        { playerId: (await call('POST', '/players', { as: 'ben', body: { groupId: groupOf.ben, name: 'Zed' } }) as { body: Player }).body.id, factionId: fid('Arborec'), points: 2 },
       ], winnerPlayerId: benEric.id, playedOn: '2026-07-01' }) });
 
       const all = gamesPageSchema.parse((await call('GET', '/games')).body);

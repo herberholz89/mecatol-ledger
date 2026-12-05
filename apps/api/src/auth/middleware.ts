@@ -36,10 +36,10 @@ export const requireAdmin = createMiddleware<AppEnv>(async (c, next) => {
   await next();
 });
 
-const mineFlag = z.stringbool().optional().catch(undefined);
+const flag = z.stringbool().optional().catch(undefined);
 
-/** For public list routes: requires a session only when the query asks for `mine=true`. */
-export const requireUserWhenMine = createMiddleware<AppEnv>(async (c, next) => {
-  if (mineFlag.parse(c.req.query('mine'))) return requireUser(c, next);
+/** For public list routes: requires a session only when the query asks for `mine=true` or `me=true`. */
+export const requireUserWhenPersonal = createMiddleware<AppEnv>(async (c, next) => {
+  if (flag.parse(c.req.query('mine')) || flag.parse(c.req.query('me'))) return requireUser(c, next);
   await next();
 });

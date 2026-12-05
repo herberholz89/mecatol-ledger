@@ -1,6 +1,9 @@
 import { FACTION_ALIAS_SEED, FACTION_SEED } from '@mecatol/shared';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { migrate } from 'drizzle-orm/node-postgres/migrator';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { must } from './test-db.js';
@@ -132,5 +135,70 @@ describe.skipIf(!url)('migrations', () => {
     await migrate(drizzle({ client: pool }), { migrationsFolder: './drizzle' });
     const { rows } = await pool.query<{ n: string }>('select count(*) as n from factions');
     expect(rows[0]?.n).toBe('30');
+  });
+});
+
+describe.skipIf(!url)('0006_groups backfill', () => {
+  const pool = new pg.Pool({ connectionString: url });
+  const ana = '11111111-1111-4111-8111-111111111111';
+  const ben = '22222222-2222-4222-8222-222222222222';
+  const idle = '33333333-3333-4333-8333-333333333333';
+  const before0006 = mkdtempSync(join(tmpdir(), 'mecatol-migrations-'));
+
+  beforeAll(async () => {
+    cpSync('./drizzle', before0006, { recursive: true });
+    const journalPath = join(before0006, 'meta/_journal.json');
+    const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries: { idx: number }[] };
+    journal.entries = journal.entries.filter((e) => e.idx < 6);
+    writeFileSync(journalPath, JSON.stringify(journal));
+
+    await pool.query('drop schema if exists public cascade; drop schema if exists drizzle cascade; create schema public;');
+    await migrate(drizzle({ client: pool }), { migrationsFolder: before0006 });
+    await pool.query(
+      `insert into app_users (id, email, display_name) values ($1, 'ana@example.com', 'Ana'), ($2, 'ben@example.com', null), ($3, 'idle@example.com', 'Idle')`,
+      [ana, ben, idle],
+    );
+    await pool.query(`insert into players (name, created_by) values ('Eric', $1), ('Jess', $1), ('Eric', $2), ('Zed', $2)`, [ana, ben]);
+    for (const owner of [ana, ben]) {
+      await pool.query(
+        `with g as (insert into games (created_by) values ($1) returning id)
+         insert into game_players (game_id, player_id, faction_id, points, is_winner)
+         select g.id, p.id, p.n, 10 - p.n, p.n = 1
+         from g, (select id, row_number() over (order by id)::int as n from players where created_by = $1) p`,
+        [owner],
+      );
+    }
+    await migrate(drizzle({ client: pool }), { migrationsFolder: './drizzle' });
+  });
+
+  afterAll(async () => {
+    rmSync(before0006, { recursive: true, force: true });
+    await pool.end();
+  });
+
+  it('gives every user a personal group they own', async () => {
+    const { rows } = await pool.query(
+      `select g.name, g.created_by, m.user_id, m.role from groups g join group_members m on m.group_id = g.id order by g.created_by`,
+    );
+    expect(rows).toEqual([
+      { name: "Ana's games", created_by: ana, user_id: ana, role: 'owner' },
+      { name: "Unnamed player's games", created_by: ben, user_id: ben, role: 'owner' },
+      { name: "Idle's games", created_by: idle, user_id: idle, role: 'owner' },
+    ]);
+  });
+
+  it("puts players and games in their creator's group, and seat_results shows it", async () => {
+    for (const table of ['players', 'games', 'seat_results']) {
+      const { rows } = await pool.query<{ ok: boolean; n: number }>(
+        `select bool_and(t.group_id is not null and g.created_by = t.created_by) as ok, count(*)::int as n
+         from ${table} t left join groups g on g.id = t.group_id`,
+      );
+      expect(rows[0]).toEqual({ ok: true, n: table === 'games' ? 2 : 4 });
+    }
+  });
+
+  it('still accepts writes from the code before it, which set no group', async () => {
+    await pool.query(`insert into players (name, created_by) values ('Late', $1) on conflict (created_by, lower(name)) do nothing`, [ana]);
+    await pool.query('insert into games (created_by) values ($1)', [ana]);
   });
 });

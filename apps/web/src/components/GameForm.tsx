@@ -127,8 +127,8 @@ function FactionOptions({ factions, keep }: { factions: readonly Faction[]; keep
   });
 }
 
-/** Adds a player to the signed-in user's roster without leaving the game form. */
-function AddPlayer({ onAdded }: { onAdded: (player: Player) => void }) {
+/** Adds a player to the game's group without leaving the game form. */
+function AddPlayer({ groupId, onAdded }: { groupId: number; onAdded: (player: Player) => void }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -146,7 +146,7 @@ function AddPlayer({ onAdded }: { onAdded: (player: Player) => void }) {
     const parsed = playerNameSchema.safeParse(name);
     if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Invalid name');
     setError(null);
-    add.mutate({ name: parsed.data });
+    add.mutate({ groupId, name: parsed.data });
   }
 
   return (
@@ -182,6 +182,7 @@ function AddPlayer({ onAdded }: { onAdded: (player: Player) => void }) {
 
 export function GameForm({
   initial,
+  groupId,
   players,
   factions,
   canAddPlayers,
@@ -189,10 +190,12 @@ export function GameForm({
   onSubmit,
 }: {
   initial?: GameDetail | undefined;
-  /** The roster seats can pick from (the game creator's). */
+  /** The game's group. New players are added to it. */
+  groupId: number;
+  /** The group's players. */
   players: readonly Player[];
   factions: readonly Faction[];
-  /** False when an admin edits someone else's game: new players would land in the admin's roster. */
+  /** False when an admin edits a game in a group they aren't in: only members add players. */
   canAddPlayers: boolean;
   submitLabel: string;
   onSubmit: (game: GameInput) => Promise<unknown>;
@@ -335,7 +338,7 @@ export function GameForm({
         {canAddPlayers && (
           <div className="pt-2">
             <p className="mb-1 text-xs text-slate-500">Someone new? Add them to your roster:</p>
-            <AddPlayer onAdded={fillFirstEmptySeat} />
+            <AddPlayer groupId={groupId} onAdded={fillFirstEmptySeat} />
           </div>
         )}
       </fieldset>

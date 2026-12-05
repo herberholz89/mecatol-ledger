@@ -10,7 +10,7 @@ export const importsRoute = new Hono<AppEnv>()
   /** Your own imports, newest first. */
   .get('/', requireUser, async (c) => c.json(await listImports(getDb(c.env.DATABASE_URL), c.var.user.id)))
   /**
-   * A spreadsheet already parsed and reviewed in the browser: creates the batch with its first
+   * Into a group you're in. A spreadsheet already parsed and reviewed in the browser: creates the batch with its first
    * chunk of games. The rest follow via `/:id/games`. Each request writes all its games or none.
    */
   .post('/', requireUser, async (c) => {

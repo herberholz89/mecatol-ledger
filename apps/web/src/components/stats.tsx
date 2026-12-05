@@ -2,6 +2,7 @@ import { MAX_SEATS, MIN_SEATS, type StatLine } from '@mecatol/shared';
 import { useState, type ReactNode } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import type { StatsFilter } from '../api.js';
+import { useMineLabel, useScopedFilter } from '../useGroups.js';
 import { useMe } from '../useMe.js';
 import { inputClass } from './form.js';
 
@@ -49,13 +50,14 @@ export function readStatsFilter(params: URLSearchParams): StatsFilter {
 
 /**
  * The stats filter from the URL. `mine` is dropped while signed out, so a shared "mine" link
- * shows everything instead of failing. `search` carries the filters onto links to other stats pages.
+ * shows everything instead of failing. `query` is the filter to send to the API; `search` carries the filters onto links to other stats pages.
  */
 export function useStatsFilter() {
   const me = useMe();
   const [params, setParams] = useSearchParams();
   const raw = readStatsFilter(params);
   const filter: StatsFilter = { ...raw, mine: me.data ? raw.mine : undefined };
+  const scoped = useScopedFilter(filter);
 
   function set(key: string, value: string) {
     setParams(
@@ -76,14 +78,15 @@ export function useStatsFilter() {
   }
   return {
     filter,
+    query: scoped.query,
     params,
     set,
     clear: () => setParams({}, { replace: true }),
     hasFilters: [...params.keys()].length > 0,
     /** `?playerCount=…` for links, or ''. */
     search: search.size ? `?${search}` : '',
-    /** Waits for the session check so a `mine` link doesn't fetch twice. */
-    ready: !me.isPending,
+    /** Waits for the session check (and the groups, for `mine`) so a `mine` link doesn't fetch twice. */
+    ready: !me.isPending && scoped.ready,
   };
 }
 
@@ -107,6 +110,7 @@ export function StatsFilters({
   showDates?: boolean;
 }) {
   const me = useMe();
+  const mineLabel = useMineLabel();
   const { filter, set, clear, hasFilters } = state;
   const value = (k: FilterKey) => (filter[k] === undefined ? '' : String(filter[k]));
   return (
@@ -142,7 +146,7 @@ export function StatsFilters({
         {me.data && (
           <label className="flex items-center gap-2">
             <input type="checkbox" className="size-4" checked={!!filter.mine} onChange={(e) => set('mine', e.target.checked ? 'true' : '')} />
-            Only games I logged
+            {mineLabel}
           </label>
         )}
         {hasFilters && (

@@ -1,17 +1,18 @@
 import { z } from 'zod';
+import { groupFilterShape } from './groups.js';
 import { factionSchema, isoDateSchema, MAX_SEATS, MIN_SEATS, playerSchema } from './games.js';
 
 /**
  * Query of every `GET /api/stats/*` route. Filters apply to games before aggregating. Date filters
- * leave out undated games. `mine` (needs a session) keeps only games you logged, which also means
- * only your roster, since a game's seats come from its logger's roster.
+ * leave out undated games. `groupId` and `mine` keep games in one group or in all of yours; `me`
+ * keeps only the seats your claimed players sat in. `mine` and `me` need a session.
  */
 export const statsQuerySchema = z
   .object({
     playerCount: z.coerce.number().int().min(MIN_SEATS).max(MAX_SEATS).optional(),
     from: isoDateSchema.optional(),
     to: isoDateSchema.optional(),
-    mine: z.stringbool().optional(),
+    ...groupFilterShape,
   })
   .refine((q) => !q.from || !q.to || q.from <= q.to, { path: ['to'], message: '"To" must be on or after "From"' });
 export type StatsQuery = z.infer<typeof statsQuerySchema>;

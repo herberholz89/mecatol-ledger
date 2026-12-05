@@ -8,14 +8,16 @@ import {
   type CreatedImport,
   type DraftGame,
   type MeResponse,
+  type MyGroup,
   type PlayerMapping,
   type ReviewContext,
   type SheetTab,
 } from '@mecatol/shared';
 import { useMemo, useState } from 'react';
 import { Link, Navigate } from 'react-router';
-import { FormError } from '../../components/form.js';
+import { FormError, inputClass } from '../../components/form.js';
 import { useFactionAliases, useFactions, usePlayers } from '../../queries.js';
+import { useGroups } from '../../useGroups.js';
 import { useMe } from '../../useMe.js';
 import { NamesStep } from './NamesStep.js';
 import { ReviewStep } from './ReviewStep.js';
@@ -40,14 +42,22 @@ export interface LoadedFile {
 
 export function ImportPage() {
   const me = useMe();
+  const { groups, selected, error } = useGroups();
   if (me.isPending) return <p>Loading…</p>;
   if (me.isError) return <FormError message={me.error.message} />;
   if (!me.data) return <Navigate to="/signin?next=/import" replace />;
-  return <ImportWizard user={me.data} />;
+  if (error) return <FormError message={error.message} />;
+  if (!selected) return <p>Loading…</p>;
+  return <ImportWizard user={me.data} groups={groups} initialGroupId={selected.id} />;
 }
 
-function ImportWizard({ user }: { user: MeResponse }) {
-  const roster = usePlayers(user.id);
+function ImportWizard({ user, groups, initialGroupId }: { user: MeResponse; groups: readonly MyGroup[]; initialGroupId: number }) {
+  const { select } = useGroups();
+  // Chosen on the upload step and then fixed: later steps match names against this group's players.
+  // Switching groups in the header doesn't change an import that's under way.
+  const [groupId, setGroupId] = useState(initialGroupId);
+  const groupName = groups.find((g) => g.id === groupId)?.name;
+  const roster = usePlayers(groupId);
   const factions = useFactions();
   const aliases = useFactionAliases();
 
@@ -121,6 +131,22 @@ function ImportWizard({ user }: { user: MeResponse }) {
 
       <FormError message={loadError?.message ?? null} />
 
+      {groups.length > 1 &&
+        (step === 'upload' ? (
+          <label className="block max-w-xs space-y-1">
+            <span className="text-sm font-medium">Import into</span>
+            <select className={inputClass} value={groupId} onChange={(e) => setGroupId(Number(e.target.value))}>
+              {groups.map((g) => (
+                <option key={g.id} value={g.id}>
+                  {g.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : (
+          step !== 'done' && <p className="text-sm text-slate-500">Importing into {groupName}.</p>
+        ))}
+
       {step === 'upload' && <UploadStep onLoaded={loaded} />}
       {step === 'tabs' && file && (
         <TabsStep
@@ -154,6 +180,7 @@ function ImportWizard({ user }: { user: MeResponse }) {
         ))}
       {step === 'review' && file && (
         <ReviewStep
+          groupId={groupId}
           fileName={file.name}
           drafts={drafts}
           reviewed={reviewed}
@@ -175,11 +202,12 @@ function ImportWizard({ user }: { user: MeResponse }) {
         <div className="space-y-4 rounded-md border border-emerald-200 bg-emerald-50 p-4 text-sm dark:border-emerald-900 dark:bg-emerald-950">
           <p className="text-base font-medium">
             Imported {result.games} {result.games === 1 ? 'game' : 'games'}
-            {result.newPlayers > 0 && ` and added ${result.newPlayers} ${result.newPlayers === 1 ? 'player' : 'players'} to your roster`}.
+            {result.newPlayers > 0 && ` and added ${result.newPlayers} ${result.newPlayers === 1 ? 'player' : 'players'} to ${groups.length > 1 && groupName ? groupName : 'your roster'}`}.
           </p>
           <p>Changed your mind? Undo the whole import from your account page.</p>
           <div className="flex gap-4">
-            <Link to="/games?mine=true" className="text-indigo-600 hover:underline dark:text-indigo-400">
+            {/* "Mine" means the selected group, so select the one just imported into. */}
+            <Link to="/games?mine=true" onClick={() => select(groupId)} className="text-indigo-600 hover:underline dark:text-indigo-400">
               See the games
             </Link>
             <Link to="/account" className="text-indigo-600 hover:underline dark:text-indigo-400">

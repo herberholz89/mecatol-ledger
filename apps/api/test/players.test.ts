@@ -1,4 +1,4 @@
-import { rosterPlayerSchema, type GameInputDraft, type RosterPlayer } from '@mecatol/shared';
+import { myGroupSchema, rosterPlayerSchema, type CreateGameDraft, type RosterPlayer } from '@mecatol/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app.js';
 import { closeTestPool, must, resetDatabase, TEST_DATABASE_URL, testPool } from './test-db.js';
@@ -51,6 +51,14 @@ async function call(method: string, path: string, opts: { as?: Who; body?: unkno
   return { status: res.status, body: text ? (JSON.parse(text) as unknown) : null };
 }
 
+/** Each user's personal group, created by the first `GET /groups`. */
+const groupOf = {} as Record<Who, number>;
+async function loadGroups(...users: Who[]) {
+  for (const who of users) {
+    groupOf[who] = must(myGroupSchema.array().parse((await call('GET', '/groups?mine=true', { as: who })).body)[0]).id;
+  }
+}
+
 const errorOf = (body: unknown) => (body as { error: string }).error;
 
 describe.skipIf(!TEST_DATABASE_URL)('roster management API', () => {
@@ -61,13 +69,14 @@ describe.skipIf(!TEST_DATABASE_URL)('roster management API', () => {
   let benEric: number;
 
   async function addPlayer(who: Who, name: string) {
-    const res = await call('POST', '/players', { as: who, body: { name } });
+    const res = await call('POST', '/players', { as: who, body: { groupId: groupOf[who], name } });
     expect(res.status).toBe(201);
     return rosterPlayerSchema.parse(res.body).id;
   }
 
   async function logGame(winner: [string, string, number], loser: [string, string, number]) {
-    const game: GameInputDraft = {
+    const game: CreateGameDraft = {
+      groupId: groupOf.ana,
       playedOn: '2026-05-21',
       vpTarget: 10,
       endedEarly: false,
@@ -92,6 +101,7 @@ describe.skipIf(!TEST_DATABASE_URL)('roster management API', () => {
     for (const r of rows) f[r.name] = r.id;
     for (const who of ['ana', 'ben', 'boss'] as const) await call('GET', '/me', { as: who });
     await testPool().query(`update app_users set display_name = initcap(split_part(email, '@', 1))`);
+    await loadGroups('ana', 'ben', 'boss');
     for (const name of ['Cody', 'Marcus', 'Marc', 'Eric', 'Typo']) p[name] = await addPlayer('ana', name);
     benEric = await addPlayer('ben', 'Eric');
     await logGame(['Cody', 'Federation of Sol', 10], ['Marcus', 'Nekro Virus', 7]);
@@ -102,7 +112,7 @@ describe.skipIf(!TEST_DATABASE_URL)('roster management API', () => {
   afterAll(closeTestPool);
 
   it('lists game counts and claims with each player', async () => {
-    expect(await player(pid('Cody'))).toMatchObject({ games: 3, userId: null, claimedByName: null, ownerName: 'Ana' });
+    expect(await player(pid('Cody'))).toMatchObject({ games: 3, userId: null, claimedByName: null, groupName: "Ana's games" });
     expect(await player(pid('Typo'))).toMatchObject({ games: 0 });
   });
 
@@ -111,7 +121,7 @@ describe.skipIf(!TEST_DATABASE_URL)('roster management API', () => {
       expect((await call('POST', `/players/${pid('Cody')}/claim`)).status).toBe(401);
     });
 
-    it("lets anyone claim an unclaimed player in any roster, once", async () => {
+    it("lets anyone claim an unclaimed player in any group, once", async () => {
       const res = await call('POST', `/players/${pid('Cody')}/claim`, { as: 'ben' });
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({ id: pid('Cody'), userId: USERS.ben, claimedByName: 'Ben' });
@@ -133,7 +143,7 @@ describe.skipIf(!TEST_DATABASE_URL)('roster management API', () => {
       expect(rosterPlayerSchema.array().parse(res.body).map((x) => x.id)).toEqual([pid('Cody')]);
     });
 
-    it('lets the claimant, roster owner or an admin remove a claim, and nobody else', async () => {
+    it('lets the claimant, group owner or an admin remove a claim, and nobody else', async () => {
       expect((await call('DELETE', `/players/${pid('Cody')}/claim`, { as: 'ana' })).body).toMatchObject({ userId: null });
       expect((await call('POST', `/players/${pid('Marcus')}/claim`, { as: 'ana' })).status).toBe(200);
       expect((await call('DELETE', `/players/${pid('Marcus')}/claim`, { as: 'ben' })).status).toBe(403);
@@ -146,7 +156,7 @@ describe.skipIf(!TEST_DATABASE_URL)('roster management API', () => {
   describe('merge', () => {
     const merge = (from: number, into: number, as: Who) => call('POST', `/players/${from}/merge`, { as, body: { intoPlayerId: into } });
 
-    it('is for the roster owner or an admin, within one roster', async () => {
+    it('is for group members or an admin, within one group', async () => {
       expect((await merge(pid('Marc'), pid('Marcus'), 'ben')).status).toBe(403);
       expect((await merge(pid('Eric'), benEric, 'ana')).status).toBe(400);
       expect((await merge(pid('Marc'), pid('Marc'), 'ana')).status).toBe(400);
@@ -180,7 +190,7 @@ describe.skipIf(!TEST_DATABASE_URL)('roster management API', () => {
   });
 
   describe('delete', () => {
-    it('removes a player with no games, for the roster owner or an admin', async () => {
+    it('removes a player with no games, for group members or an admin', async () => {
       expect((await call('DELETE', `/players/${pid('Typo')}`, { as: 'ben' })).status).toBe(403);
       expect((await call('DELETE', `/players/${pid('Typo')}`, { as: 'ana' })).status).toBe(204);
       expect((await call('DELETE', `/players/${pid('Typo')}`, { as: 'ana' })).status).toBe(404);
