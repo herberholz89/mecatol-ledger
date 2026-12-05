@@ -167,6 +167,45 @@ export async function setMemberRole(db: Db, groupId: number, userId: string, rol
   if (now !== role) throw role === 'member' ? lastOwner() : forbidden("Only the group's owners or an admin can change roles");
 }
 
+/**
+ * Deletes a group that has no games, with its players (none of whom can have played), members and
+ * invite links. Owners or admins. Refused while it has games, and when it's the actor's only group
+ * (GET /groups?mine=true would just create a new personal group). `games.group_id` doesn't cascade,
+ * so the database refuses too if a game is logged at the same moment.
+ */
+export async function deleteGroup(db: Db, groupId: number, actor: Actor): Promise<void> {
+  await db.batch([
+    lockGroup(groupId),
+    {
+      // Foreign keys are checked at the end of the statement, after the players are gone.
+      text: `with ok as (
+               select 1 from groups g
+               where g.id = $1 and ${mayManage('$1', '$2', '$3')}
+                 and not exists (select 1 from games where group_id = $1)
+                 and (not exists (select 1 from group_members where group_id = $1 and user_id = $3)
+                      or exists (select 1 from group_members where group_id <> $1 and user_id = $3))
+             ), p as (
+               delete from players where group_id = $1 and exists (select 1 from ok)
+             )
+             delete from groups where id = $1 and exists (select 1 from ok)`,
+      values: [groupId, actor.role === 'admin', actor.id],
+    },
+  ]);
+  const [row] = await rows<{ games: number; role: GroupRole | null; others: number }>(
+    db,
+    `select (select count(*) from games where group_id = g.id)::int as games,
+            (select role from group_members where group_id = g.id and user_id = $2) as role,
+            (select count(*) from group_members where group_id <> g.id and user_id = $2)::int as others
+     from groups g where g.id = $1`,
+    [groupId, actor.id],
+  );
+  if (!row) return;
+  if (actor.role !== 'admin' && row.role !== 'owner') throw forbidden("Only the group's owners or an admin can delete it");
+  if (row.games > 0) throw new HttpError(409, 'This group has games. Move or delete its games first.');
+  if (row.role && row.others === 0) throw new HttpError(409, "You can't delete your only group.");
+  throw new Error(`group ${groupId} was not deleted`);
+}
+
 interface InviteRow {
   token: string;
   expires_at: Date | string;

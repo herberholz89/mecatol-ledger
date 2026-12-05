@@ -14,7 +14,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { useNavigate, useParams } from 'react-router';
-import { ApiError, createInvite, fetchGroup, fetchInvites, removeMember, renameGroup, revokeInvite, setMemberRole } from '../api.js';
+import { ApiError, createInvite, deleteGroup, fetchGroup, fetchInvites, removeMember, renameGroup, revokeInvite, setMemberRole } from '../api.js';
 import { buttonClass, Field, FormError, smallButtonClass } from '../components/form.js';
 import { queryKeys } from '../queries.js';
 import { useGroups } from '../useGroups.js';
@@ -69,6 +69,7 @@ export function GroupPage() {
       {manages && <RenameGroup group={g} />}
       <Members group={g} manages={manages} />
       {manages && <Invites groupId={g.id} />}
+      {manages && <DeleteGroup group={g} />}
     </section>
   );
 }
@@ -254,5 +255,48 @@ function InviteRow({ groupId, invite }: { groupId: number; invite: GroupInvite }
       </div>
       <FormError message={revoke.error?.message ?? null} />
     </li>
+  );
+}
+
+function DeleteGroup({ group }: { group: GroupDetail }) {
+  const { groups, roleIn } = useGroups();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  const remove = useMutation({
+    mutationFn: () => deleteGroup(group.id),
+    onSuccess: async () => {
+      await navigate('/account', { replace: true });
+      queryClient.removeQueries({ queryKey: queryKeys.group(group.id) });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.groups }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.allPlayers }),
+      ]);
+    },
+  });
+  // The API refuses these too; this only explains why the button is off.
+  const reason =
+    group.games > 0
+      ? `This group has ${group.games} ${group.games === 1 ? 'game' : 'games'}. Only a group with no games can be deleted, so move or delete its games first.`
+      : roleIn(group.id) && groups.length === 1
+        ? "This is your only group, so it can't be deleted."
+        : null;
+  return (
+    <section className="space-y-3 border-t border-slate-200 pt-6 dark:border-slate-800">
+      <h2 className="text-lg font-medium">Delete group</h2>
+      <p className="text-sm text-slate-600 dark:text-slate-400">
+        {reason ?? 'Made this group by mistake? Deleting it also deletes its players, members and invite links. This cannot be undone.'}
+      </p>
+      <FormError message={remove.error?.message ?? null} />
+      <button
+        type="button"
+        className="rounded-md border border-red-300 px-4 py-2 font-medium text-red-700 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950"
+        disabled={remove.isPending || reason !== null}
+        onClick={() => {
+          if (window.confirm(`Delete ${group.name}? Its players, members and invite links go with it. This cannot be undone.`)) remove.mutate();
+        }}
+      >
+        {remove.isPending ? 'Deleting…' : 'Delete group'}
+      </button>
+    </section>
   );
 }

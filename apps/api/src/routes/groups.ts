@@ -13,6 +13,7 @@ import {
   acceptInvite,
   createGroup,
   createInvite,
+  deleteGroup,
   getGroupDetail,
   getGroupRole,
   getInvitePreview,
@@ -69,6 +70,12 @@ export const groupsRoute = new Hono<AppEnv>()
     const { db, id } = await loadManagedGroup(c);
     if (!(await renameGroup(db, id, name, c.var.user))) throw ownersOnly();
     return c.json(await getGroupDetail(db, id));
+  })
+  /** Delete a group with no games. Owners or admins; not your only group. */
+  .delete('/:id', requireUser, async (c) => {
+    const { db, id } = await loadManagedGroup(c);
+    await deleteGroup(db, id, c.var.user);
+    return c.body(null, 204);
   })
   /** Owners or admins remove a member; anyone in the group can remove themselves (leave). */
   .delete('/:id/members/:userId', requireUser, async (c) => {
