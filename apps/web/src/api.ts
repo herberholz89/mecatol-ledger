@@ -9,6 +9,9 @@ import {
   gamesPageSchema,
   healthResponseSchema,
   meResponseSchema,
+  groupDetailSchema,
+  groupInviteSchema,
+  invitePreviewSchema,
   myGroupSchema,
   rosterPlayerSchema,
   factionStatsDetailSchema,
@@ -21,6 +24,8 @@ import {
   type CreateFactionAlias,
   type CreatePlayer,
   type GameInput,
+  type GroupBody,
+  type GroupRole,
   type MergePlayer,
   type GamesPage,
   type HealthResponse,
@@ -101,6 +106,17 @@ const json = (method: string, body: unknown): RequestInit => ({ method, body: JS
 export const fetchFactions = () => request('/factions', factionSchema.array());
 
 export const fetchMyGroups = () => request('/groups?mine=true', myGroupSchema.array());
+export const createGroup = (body: GroupBody) => request('/groups', myGroupSchema, json('POST', body));
+export const fetchGroup = (id: number) => request(`/groups/${id}`, groupDetailSchema);
+export const renameGroup = (id: number, body: GroupBody) => request(`/groups/${id}`, groupDetailSchema, json('PATCH', body));
+export const removeMember = (groupId: number, userId: string) => request(`/groups/${groupId}/members/${userId}`, z.null(), { method: 'DELETE' });
+export const setMemberRole = (groupId: number, userId: string, role: GroupRole) =>
+  request(`/groups/${groupId}/members/${userId}`, groupDetailSchema, json('PATCH', { role }));
+export const fetchInvites = (groupId: number) => request(`/groups/${groupId}/invites`, groupInviteSchema.array());
+export const createInvite = (groupId: number) => request(`/groups/${groupId}/invites`, groupInviteSchema, { method: 'POST' });
+export const revokeInvite = (groupId: number, token: string) => request(`/groups/${groupId}/invites/${token}`, z.null(), { method: 'DELETE' });
+export const fetchInvitePreview = (token: string) => request(`/invites/${encodeURIComponent(token)}`, invitePreviewSchema);
+export const acceptInvite = (token: string) => request(`/invites/${encodeURIComponent(token)}/accept`, myGroupSchema, { method: 'POST' });
 
 export interface PlayersFilter {
   groupId?: number;

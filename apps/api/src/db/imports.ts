@@ -47,12 +47,12 @@ const seatIssue = (game: number, seat: number, field: string, message: string) =
 
 /**
  * Checks the games against the database and resolves new player names that already exist in the
- * group (ignoring case) to those players. 403 unless the user is in the group. Returns the names that still need creating. A later
+ * group (ignoring case) to those players. 403 unless the user is in the group or an admin. Returns the names that still need creating. A later
  * chunk's names that an earlier chunk created resolve to those players here.
  */
 async function resolveRefs(
   db: Queryable,
-  userId: string,
+  user: AppUser,
   groupId: number,
   games: ImportGame[],
 ): Promise<{ newNames: string[]; idByName: Map<string, number> }> {
@@ -67,18 +67,20 @@ async function resolveRefs(
     }
   }
 
-  const [ctx] = await rows<{ role: GroupRole | null; players: number[]; named: { id: number; lname: string }[] | null; factions: number[] }>(
+  const [ctx] = await rows<{ found: boolean; role: GroupRole | null; players: number[]; named: { id: number; lname: string }[] | null; factions: number[] }>(
     db,
     `select
+       exists (select 1 from groups where id = $1) as found,
        (select role from group_members where group_id = $1 and user_id = $5) as role,
        (select coalesce(array_agg(id), '{}') from players where group_id = $1 and id = any($2::int[])) as players,
        (select json_agg(json_build_object('id', id, 'lname', lower(name)))
           from players where group_id = $1 and lower(name) = any($3::text[])) as named,
        (select coalesce(array_agg(id), '{}') from factions where id = any($4::int[])) as factions`,
-    [groupId, [...playerIds], [...names.keys()], [...factionIds], userId],
+    [groupId, [...playerIds], [...names.keys()], [...factionIds], user.id],
   );
   if (!ctx) throw new Error('import context query returned no row');
-  if (!ctx.role) throw notInGroup();
+  if (!ctx.found) throw notFound('Group');
+  if (!ctx.role && user.role !== 'admin') throw notInGroup();
   const roster = new Set(ctx.players);
   const knownFactions = new Set(ctx.factions);
   const idByName = new Map((ctx.named ?? []).map((p) => [p.lname, p.id]));
@@ -113,7 +115,7 @@ type Target = { sourceName: string } | { batchId: number };
  * Archived players and factions are allowed: imports are history.
  */
 async function insertGames(db: Queryable, user: AppUser, target: Target, groupId: number, games: ImportGame[]): Promise<CreatedImport | null> {
-  const { newNames, idByName } = await resolveRefs(db, user.id, groupId, games);
+  const { newNames, idByName } = await resolveRefs(db, user, groupId, games);
 
   const seatOrd: number[] = [];
   const seatPlayer: (number | null)[] = [];

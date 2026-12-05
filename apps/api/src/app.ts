@@ -4,7 +4,7 @@ import { HttpError } from './http-error.js';
 import { auth } from './routes/auth.js';
 import { factionsRoute } from './routes/factions.js';
 import { gamesRoute } from './routes/games.js';
-import { groupsRoute } from './routes/groups.js';
+import { groupsRoute, invitesRoute } from './routes/groups.js';
 import { health } from './routes/health.js';
 import { importsRoute } from './routes/imports.js';
 import { me } from './routes/me.js';
@@ -22,6 +22,7 @@ app.route('/groups', groupsRoute);
 app.route('/players', playersRoute);
 app.route('/games', gamesRoute);
 app.route('/imports', importsRoute);
+app.route('/invites', invitesRoute);
 app.route('/stats', statsRoute);
 app.route('/users', usersRoute);
 

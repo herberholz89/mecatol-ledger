@@ -98,7 +98,15 @@ export function GameDetailPage() {
       )}
       <p className="text-xs text-slate-500">
         Logged by {g.createdBy.displayName ?? 'someone without a display name'}
-        {g.group && ` in ${g.group.name}`}.
+        {g.group && (
+          <>
+            {' in '}
+            <Link to={`/groups/${g.group.id}`} className="hover:underline">
+              {g.group.name}
+            </Link>
+          </>
+        )}
+        .
         {g.updatedBy && ` Last edited by ${g.updatedBy.displayName ?? 'someone without a display name'}.`}
       </p>
     </section>

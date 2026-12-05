@@ -75,12 +75,14 @@ describe.skipIf(!url)('migrations', () => {
 
   describe('games tables', () => {
     const owner = '57196779-a30c-4b00-816e-fd683d01c6d4';
-    let p1: number, p2: number, f1: number, f2: number;
+    let p1: number, p2: number, f1: number, f2: number, group: number;
 
     beforeAll(async () => {
       await pool.query("insert into app_users (id, email) values ($1, 'owner@example.com')", [owner]);
+      group = must((await pool.query<{ id: number }>("insert into groups (name, created_by) values ('G', $1) returning id", [owner])).rows[0]).id;
       const ins = async (name: string) =>
-        must((await pool.query<{ id: number }>('insert into players (name, created_by) values ($1, $2) returning id', [name, owner])).rows[0]).id;
+        must((await pool.query<{ id: number }>('insert into players (name, created_by, group_id) values ($1, $2, $3) returning id', [name, owner, group])).rows[0])
+          .id;
       p1 = await ins('Cody');
       p2 = await ins('Marcus');
       const { rows } = await pool.query<{ id: number }>('select id from factions order by id limit 2');
@@ -88,14 +90,15 @@ describe.skipIf(!url)('migrations', () => {
     });
 
     const newGame = async (endedEarly = false) =>
-      must((await pool.query<{ id: number }>('insert into games (created_by, ended_early) values ($1, $2) returning id', [owner, endedEarly])).rows[0]).id;
+      must((await pool.query<{ id: number }>('insert into games (created_by, ended_early, group_id) values ($1, $2, $3) returning id', [owner, endedEarly, group])).rows[0]).id;
     const seat = (g: number, p: number, f: number, points: number, win: boolean) =>
       pool.query('insert into game_players (game_id, player_id, faction_id, points, is_winner) values ($1, $2, $3, $4, $5)', [g, p, f, points, win]);
 
-    it('keeps player names unique per roster ignoring case, and trimmed', async () => {
-      await expect(pool.query("insert into players (name, created_by) values ('cody', $1)", [owner])).rejects.toThrow(/players_roster_name_unique/);
-      await expect(pool.query("insert into players (name, created_by) values (' Eve', $1)", [owner])).rejects.toThrow(/players_name_check/);
-      await expect(pool.query("insert into players (name, created_by) values ('', $1)", [owner])).rejects.toThrow(/players_name_check/);
+    it('keeps player names unique per group ignoring case, and trimmed', async () => {
+      const ins = (name: string) => pool.query('insert into players (name, created_by, group_id) values ($1, $2, $3)', [name, owner, group]);
+      await expect(ins('cody')).rejects.toThrow(/players_roster_name_unique/);
+      await expect(ins(' Eve')).rejects.toThrow(/players_name_check/);
+      await expect(ins('')).rejects.toThrow(/players_name_check/);
     });
 
     it('allows at most one winner and one seat per faction', async () => {
@@ -138,22 +141,35 @@ describe.skipIf(!url)('migrations', () => {
   });
 });
 
+/** Migrates a wiped database through the migrations with idx below `upTo` (all of them when omitted). */
+async function migrateFresh(pool: pg.Pool, upTo?: number): Promise<void> {
+  await pool.query('drop schema if exists public cascade; drop schema if exists drizzle cascade; create schema public;');
+  await migrateTo(pool, upTo);
+}
+
+async function migrateTo(pool: pg.Pool, upTo?: number): Promise<void> {
+  if (upTo === undefined) return migrate(drizzle({ client: pool }), { migrationsFolder: './drizzle' });
+  const folder = mkdtempSync(join(tmpdir(), 'mecatol-migrations-'));
+  try {
+    cpSync('./drizzle', folder, { recursive: true });
+    const journalPath = join(folder, 'meta/_journal.json');
+    const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries: { idx: number }[] };
+    journal.entries = journal.entries.filter((e) => e.idx < upTo);
+    writeFileSync(journalPath, JSON.stringify(journal));
+    await migrate(drizzle({ client: pool }), { migrationsFolder: folder });
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
 describe.skipIf(!url)('0006_groups backfill', () => {
   const pool = new pg.Pool({ connectionString: url });
   const ana = '11111111-1111-4111-8111-111111111111';
   const ben = '22222222-2222-4222-8222-222222222222';
   const idle = '33333333-3333-4333-8333-333333333333';
-  const before0006 = mkdtempSync(join(tmpdir(), 'mecatol-migrations-'));
 
   beforeAll(async () => {
-    cpSync('./drizzle', before0006, { recursive: true });
-    const journalPath = join(before0006, 'meta/_journal.json');
-    const journal = JSON.parse(readFileSync(journalPath, 'utf8')) as { entries: { idx: number }[] };
-    journal.entries = journal.entries.filter((e) => e.idx < 6);
-    writeFileSync(journalPath, JSON.stringify(journal));
-
-    await pool.query('drop schema if exists public cascade; drop schema if exists drizzle cascade; create schema public;');
-    await migrate(drizzle({ client: pool }), { migrationsFolder: before0006 });
+    await migrateFresh(pool, 6);
     await pool.query(
       `insert into app_users (id, email, display_name) values ($1, 'ana@example.com', 'Ana'), ($2, 'ben@example.com', null), ($3, 'idle@example.com', 'Idle')`,
       [ana, ben, idle],
@@ -168,13 +184,10 @@ describe.skipIf(!url)('0006_groups backfill', () => {
         [owner],
       );
     }
-    await migrate(drizzle({ client: pool }), { migrationsFolder: './drizzle' });
+    await migrateTo(pool, 7);
   });
 
-  afterAll(async () => {
-    rmSync(before0006, { recursive: true, force: true });
-    await pool.end();
-  });
+  afterAll(() => pool.end());
 
   it('gives every user a personal group they own', async () => {
     const { rows } = await pool.query(
@@ -200,5 +213,66 @@ describe.skipIf(!url)('0006_groups backfill', () => {
   it('still accepts writes from the code before it, which set no group', async () => {
     await pool.query(`insert into players (name, created_by) values ('Late', $1) on conflict (created_by, lower(name)) do nothing`, [ana]);
     await pool.query('insert into games (created_by) values ($1)', [ana]);
+  });
+});
+
+describe.skipIf(!url)('0007_groups_required', () => {
+  const pool = new pg.Pool({ connectionString: url });
+  const ana = '11111111-1111-4111-8111-111111111111';
+  const late = '22222222-2222-4222-8222-222222222222';
+  let anaGroup: number;
+  let otherGroup: number;
+
+  beforeAll(async () => {
+    await migrateFresh(pool, 7);
+    // Ana has a personal group (0006). Late signed up after 0006 and used the Worker from before
+    // V2.1, so they have no group and neither do their rows. Ana also wrote one row the old way.
+    await pool.query(`insert into app_users (id, email, display_name) values ($1, 'ana@example.com', 'Ana')`, [ana]);
+    await pool.query(`insert into groups (name, created_by) values ('Ana''s games', $1), ('Club', $1)`, [ana]);
+    [anaGroup, otherGroup] = (await pool.query<{ id: number }>('select id from groups order by id')).rows.map((r) => r.id) as [number, number];
+    await pool.query(`insert into group_members (group_id, user_id, role) values ($1, $3, 'owner'), ($2, $3, 'owner')`, [anaGroup, otherGroup, ana]);
+    await pool.query(`insert into players (name, created_by, group_id) values ('Eric', $1, $2)`, [ana, anaGroup]);
+    await pool.query(`insert into players (name, created_by) values ('Jess', $1)`, [ana]);
+    await pool.query(`insert into app_users (id, email, display_name) values ($1, 'late@example.com', null)`, [late]);
+    await pool.query(`insert into players (name, created_by) values ('Eric', $1)`, [late]);
+    await pool.query('insert into games (created_by) values ($1), ($2)', [ana, late]);
+    await migrateTo(pool);
+  });
+
+  afterAll(() => pool.end());
+
+  it("backfills rows without a group into their creator's personal group", async () => {
+    const { rows } = await pool.query<{ name: string; owner: string; group_name: string }>(
+      `select p.name, p.created_by as owner, g.name as group_name from players p join groups g on g.id = p.group_id order by p.id`,
+    );
+    expect(rows).toEqual([
+      { name: 'Eric', owner: ana, group_name: "Ana's games" },
+      { name: 'Jess', owner: ana, group_name: "Ana's games" },
+      { name: 'Eric', owner: late, group_name: "Unnamed player's games" },
+    ]);
+    const games = await pool.query<{ group_id: number }>('select group_id from games order by id');
+    expect(games.rows[0]?.group_id).toBe(anaGroup);
+    const lateGroup = await pool.query(`select m.role from group_members m join groups g on g.id = m.group_id where m.user_id = $1`, [late]);
+    expect(lateGroup.rows).toEqual([{ role: 'owner' }]);
+  });
+
+  it('requires a group on players and games', async () => {
+    await expect(pool.query(`insert into players (name, created_by) values ('Nope', $1)`, [ana])).rejects.toThrow(/null value/);
+    await expect(pool.query('insert into games (created_by) values ($1)', [ana])).rejects.toThrow(/null value/);
+  });
+
+  it('keeps names unique per group, so one person can add the same name to two groups', async () => {
+    await pool.query(`insert into players (name, created_by, group_id) values ('Eric', $1, $2)`, [ana, otherGroup]);
+    await expect(pool.query(`insert into players (name, created_by, group_id) values ('ERIC', $1, $2)`, [late, anaGroup])).rejects.toThrow(
+      /players_roster_name_unique/,
+    );
+    // V2.1 code inserts with `on conflict do nothing`, naming no columns.
+    const skipped = await pool.query(`insert into players (name, created_by, group_id) values ('eric', $1, $2) on conflict do nothing`, [ana, anaGroup]);
+    expect(skipped.rowCount).toBe(0);
+  });
+
+  it('allows one claim per account per group', async () => {
+    await pool.query(`update players set user_id = $1 where name = 'Eric' and group_id in ($2, $3)`, [ana, anaGroup, otherGroup]);
+    await expect(pool.query(`update players set user_id = $1 where name = 'Jess'`, [ana])).rejects.toThrow(/one_player_per_user/);
   });
 });

@@ -151,7 +151,7 @@ export async function getGame(db: Queryable, id: number): Promise<GameDetail | u
 }
 
 interface WriteContext {
-  /** False when editing a game that doesn't exist. */
+  /** False when the game being edited, or the group of a new one, doesn't exist. */
   found: boolean;
   /** The game's group (for a new game, the one asked for). */
   group_id: number | null;
@@ -175,7 +175,7 @@ async function loadWriteContext(
     db,
     `with t as (
        select group_id from games where id = $3
-       union all select $4::int where $4::int is not null
+       union all select id from groups where id = $4::int
      )
      select
        exists (select 1 from t) as found,
@@ -224,12 +224,13 @@ const seatArrays = (game: GameInput) => [
 ];
 
 /**
- * Logs a game in a group the user is in, with that group's players. The game and its seats are inserted by one statement, so
+ * Logs a game in a group the user is in (admins: any group), with that group's players. The game and its seats are inserted by one statement, so
  * they're atomic without a transaction (data-modifying CTEs). Returns the new game id.
  */
 export async function createGame(db: Queryable, user: AppUser, game: CreateGame): Promise<number> {
   const ctx = await loadWriteContext(db, user.id, game.seats, { groupId: game.groupId });
-  if (!ctx.role) throw notInGroup();
+  if (!ctx.found) throw notFound('Group');
+  if (!ctx.role && user.role !== 'admin') throw notInGroup();
   checkSeatRefs(ctx, game.seats);
   const [row] = await rows<{ id: number }>(
     db,

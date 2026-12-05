@@ -1,4 +1,5 @@
 import {
+  canClaimPlayer,
   canManagePlayer,
   canUnclaimPlayer,
   createPlayerSchema,
@@ -26,16 +27,7 @@ import type { Db } from '../db/sql.js';
 import type { AppEnv } from '../env.js';
 import { forbidden, notFound, parseId, parseOr400 } from '../http-error.js';
 
-/** Loads `:id` (404 if missing) for a signed-in route. */
-async function loadPlayer(c: Context<AppEnv>): Promise<{ db: Db; player: RosterPlayer }> {
-  const id = parseId(c.req.param('id') ?? '', 'Player');
-  const db = getDb(c.env.DATABASE_URL);
-  const player = await getPlayer(db, id);
-  if (!player) throw notFound('Player');
-  return { db, player };
-}
-
-/** Also loads the user's role in the player's group (null if they aren't in it). */
+/** Loads `:id` (404 if missing) and the user's role in the player's group (null if they aren't in it). */
 async function loadPlayerAndRole(c: Context<AppEnv>): Promise<{ db: Db; player: RosterPlayer; groupRole: GroupRole | null }> {
   const id = parseId(c.req.param('id') ?? '', 'Player');
   const db = getDb(c.env.DATABASE_URL);
@@ -64,10 +56,10 @@ export const playersRoute = new Hono<AppEnv>()
     if (!player) throw notFound('Player');
     return c.json(player);
   })
-  /** Adds a player to a group you're in. */
+  /** Adds a player to a group you're in (admins: any group). */
   .post('/', requireUser, async (c) => {
     const { groupId, name } = parseOr400(createPlayerSchema, await body(c));
-    return c.json(await createPlayer(getDb(c.env.DATABASE_URL), c.var.user.id, groupId, name), 201);
+    return c.json(await createPlayer(getDb(c.env.DATABASE_URL), c.var.user, groupId, name), 201);
   })
   /** Rename or archive. Group member or admin. */
   .patch('/:id', requireUser, async (c) => {
@@ -81,9 +73,10 @@ export const playersRoute = new Hono<AppEnv>()
     await deletePlayer(db, player);
     return c.body(null, 204);
   })
-  /** "This is me". Any signed-in user, any group, one player per account. */
+  /** "This is me". Members of the player's group (and admins), one player per account per group. */
   .post('/:id/claim', requireUser, async (c) => {
-    const { db, player } = await loadPlayer(c);
+    const { db, player, groupRole } = await loadPlayerAndRole(c);
+    if (!canClaimPlayer(c.var.user, groupRole)) throw forbidden("Join this player's group to claim them");
     return c.json(await claimPlayer(db, player, c.var.user.id));
   })
   /** The claimant, a group owner or an admin. */
