@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './env.js';
 import { HttpError } from './http-error.js';
+import { adminRoute } from './routes/admin.js';
 import { auth } from './routes/auth.js';
 import { factionsRoute } from './routes/factions.js';
 import { gamesRoute } from './routes/games.js';
@@ -25,6 +26,7 @@ app.route('/imports', importsRoute);
 app.route('/invites', invitesRoute);
 app.route('/stats', statsRoute);
 app.route('/users', usersRoute);
+app.route('/admin', adminRoute);
 
 app.notFound((c) => c.json({ error: 'Not found' }, 404));
 app.onError((err, c) => {

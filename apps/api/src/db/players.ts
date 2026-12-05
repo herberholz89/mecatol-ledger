@@ -176,32 +176,32 @@ export async function mergePlayers(db: Db, from: RosterPlayer, into: RosterPlaye
   );
   if (shared && shared.count > 0) throw sharedGames(from, into, shared.count);
 
-  // Each statement repeats its guard: the batch can't read between steps. The seat move is checked
-  // by the (game_id, player_id) primary key, so a game both joined since the check above fails it.
+  // The batch first locks both players, so neither can move to another group or be deleted until it
+  // commits. Each statement then repeats "both are in the group": the batch can't read between steps.
+  // The seat move is checked by the (game_id, player_id) primary key, so a game both joined since the
+  // check above fails it.
   const claim = from.userId;
+  const bothInGroup = `exists (select 1 from players where id = $1 and group_id = $3)
+    and exists (select 1 from players where id = $2 and group_id = $3)`;
+  const ids = [from.id, into.id, from.groupId];
+  let deleted: unknown[] | undefined;
   try {
-    await db.batch([
-      {
-        text: `update game_players set player_id = $2 where player_id = $1
-               and exists (select 1 from players where id = $2 and group_id = $3)`,
-        values: [from.id, into.id, from.groupId],
-      },
+    const results = await db.batch([
+      { text: 'select id from players where id in ($1, $2) order by id for update', values: [from.id, into.id] },
+      { text: `update game_players set player_id = $2 where player_id = $1 and ${bothInGroup}`, values: ids },
       ...(claim === null
         ? []
         : [
             {
-              text: `update players set user_id = null where id = $1 and user_id = $2
-                     and exists (select 1 from players where id = $3 and user_id is null)`,
-              values: [from.id, claim, into.id],
+              text: `update players set user_id = null where id = $1 and user_id = $4 and ${bothInGroup}
+                     and exists (select 1 from players where id = $2 and user_id is null)`,
+              values: [...ids, claim],
             },
-            { text: 'update players set user_id = $2 where id = $1 and user_id is null', values: [into.id, claim] },
+            { text: `update players set user_id = $4 where id = $2 and user_id is null and ${bothInGroup}`, values: [...ids, claim] },
           ]),
-      {
-        text: `delete from players where id = $1 and group_id = $2
-               and exists (select 1 from players where id = $3 and group_id = $2)`,
-        values: [from.id, from.groupId, into.id],
-      },
+      { text: `delete from players where id = $1 and ${bothInGroup} returning id`, values: ids },
     ]);
+    deleted = results.at(-1);
   } catch (err) {
     if (isUniqueViolation(err, 'game_players_game_id_player_id_pk')) throw sharedGames(from, into);
     // A seat added for `from` while `into` was deleted: the delete's foreign key stops it.
@@ -210,6 +210,7 @@ export async function mergePlayers(db: Db, from: RosterPlayer, into: RosterPlaye
   }
   const merged = await getPlayer(db, into.id);
   if (!merged) throw new HttpError(409, `${into.name} no longer exists`);
+  if (!deleted?.length) throw new HttpError(409, `${from.name} or ${into.name} was moved to another group. Reload and try again.`);
   return merged;
 }
 

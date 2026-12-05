@@ -19,8 +19,9 @@ export interface Db extends Queryable {
    * Runs the statements in order in one transaction: all of them apply or none do. It's
    * non-interactive (no reading results between statements), so write each statement to guard
    * itself, e.g. by repeating an ownership condition, rather than relying on an earlier read.
+   * Resolves to each statement's rows, in order.
    */
-  batch(statements: Statement[]): Promise<void>;
+  batch(statements: Statement[]): Promise<unknown[][]>;
 }
 
 /** Rows typed by the caller. The SQL is the source of truth for their shape. */

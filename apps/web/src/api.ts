@@ -1,5 +1,8 @@
 import {
+  adminGroupSchema,
   adminUserSchema,
+  duplicateGamesSchema,
+  movePreviewSchema,
   createdImportSchema,
   factionAliasSchema,
   factionSchema,
@@ -26,7 +29,9 @@ import {
   type GameInput,
   type GroupBody,
   type GroupRole,
+  type MergeInDraft,
   type MergePlayer,
+  type MoveIn,
   type GamesPage,
   type HealthResponse,
   type CreatedImport,
@@ -118,6 +123,9 @@ export const createInvite = (groupId: number) => request(`/groups/${groupId}/inv
 export const revokeInvite = (groupId: number, token: string) => request(`/groups/${groupId}/invites/${token}`, z.null(), { method: 'DELETE' });
 export const fetchInvitePreview = (token: string) => request(`/invites/${encodeURIComponent(token)}`, invitePreviewSchema);
 export const acceptInvite = (token: string) => request(`/invites/${encodeURIComponent(token)}/accept`, myGroupSchema, { method: 'POST' });
+export const previewMoveIn = (groupId: number, body: MoveIn) => request(`/groups/${groupId}/move-in/preview`, movePreviewSchema, json('POST', body));
+export const moveIn = (groupId: number, body: MoveIn) => request(`/groups/${groupId}/move-in`, movePreviewSchema, json('POST', body));
+export const fetchDuplicateGames = (groupId: number) => request(`/groups/${groupId}/duplicate-games`, duplicateGamesSchema);
 
 export interface PlayersFilter {
   groupId?: number;
@@ -249,3 +257,9 @@ export const deleteFactionAlias = (alias: string) =>
   request(`/factions/aliases/${encodeURIComponent(alias)}`, z.null(), { method: 'DELETE' });
 export const fetchUsers = () => request('/users', adminUserSchema.array());
 export const updateUser = (id: string, body: UpdateUser) => request(`/users/${id}`, adminUserSchema, json('PATCH', body));
+export const fetchAdminGroups = () => request('/admin/groups', adminGroupSchema.array());
+export const addGroupMember = (groupId: number, userId: string) =>
+  request(`/admin/groups/${groupId}/members`, groupDetailSchema, json('POST', { userId }));
+export const previewMergeIn = (groupId: number, body: MergeInDraft) =>
+  request(`/admin/groups/${groupId}/merge-in/preview`, movePreviewSchema, json('POST', body));
+export const mergeIn = (groupId: number, body: MergeInDraft) => request(`/admin/groups/${groupId}/merge-in`, movePreviewSchema, json('POST', body));

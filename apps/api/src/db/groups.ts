@@ -1,4 +1,4 @@
-import { INVITE_DAYS, type GroupDetail, type GroupInvite, type GroupRole, type InvitePreview, type MyGroup } from '@mecatol/shared';
+import { INVITE_DAYS, type AdminGroup, type GroupDetail, type GroupInvite, type GroupRole, type InvitePreview, type MyGroup } from '@mecatol/shared';
 import { forbidden, HttpError, notFound } from '../http-error.js';
 import { iso, rows, type Db, type Queryable } from './sql.js';
 
@@ -204,6 +204,40 @@ export async function deleteGroup(db: Db, groupId: number, actor: Actor): Promis
   if (row.games > 0) throw new HttpError(409, 'This group has games. Move or delete its games first.');
   if (row.role && row.others === 0) throw new HttpError(409, "You can't delete your only group.");
   throw new Error(`group ${groupId} was not deleted`);
+}
+
+/** Every group, for admins: counts and owners' names. Sorted by name, ignoring case. */
+export async function listAllGroups(db: Queryable): Promise<AdminGroup[]> {
+  return rows<AdminGroup>(
+    db,
+    `select g.id, g.name,
+            (select count(*) from players where group_id = g.id)::int as players,
+            (select count(*) from games where group_id = g.id)::int as games,
+            (select count(*) from group_members where group_id = g.id)::int as members,
+            coalesce((select json_agg(u.display_name order by m.joined_at, m.user_id)
+                      from group_members m join app_users u on u.id = m.user_id
+                      where m.group_id = g.id and m.role = 'owner'), '[]') as owners
+     from groups g order by lower(g.name), g.id`,
+  );
+}
+
+/**
+ * Admins add a user to a group as a member, without an invite. Adding someone who's already in it
+ * changes nothing. 404 if the group or the user doesn't exist.
+ */
+export async function addMember(db: Queryable, groupId: number, userId: string): Promise<void> {
+  const [row] = await rows<{ group_found: boolean; user_found: boolean }>(
+    db,
+    `with added as (
+       insert into group_members (group_id, user_id, role)
+       select g.id, u.id, 'member' from groups g, app_users u where g.id = $1 and u.id = $2
+       on conflict (group_id, user_id) do nothing
+     )
+     select exists (select 1 from groups where id = $1) as group_found, exists (select 1 from app_users where id = $2) as user_found`,
+    [groupId, userId],
+  );
+  if (!row?.group_found) throw notFound('Group');
+  if (!row.user_found) throw notFound('User');
 }
 
 interface InviteRow {

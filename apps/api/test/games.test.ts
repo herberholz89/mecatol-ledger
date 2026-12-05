@@ -261,18 +261,18 @@ describe.skipIf(!TEST_DATABASE_URL)('players and games API', () => {
       expect((await call('GET', '/games?playerCount=9')).status).toBe(400);
     });
 
-    it('does nothing if the game is deleted between the checks and the write', async () => {
+    it('does nothing, and answers 404, if the game is deleted between the checks and the write', async () => {
       const created = gameDetailSchema.parse((await call('POST', '/games', { as: 'ana', body: game() })).body);
       const db = testDb();
       const racingDb = {
         ...db,
         batch: async (statements: Parameters<typeof db.batch>[0]) => {
           await testPool().query('delete from games where id = $1', [created.id]);
-          await db.batch(statements);
+          return db.batch(statements);
         },
       };
       const ana = { id: USERS.ana, email: 'ana@example.com', displayName: null, role: 'user' as const, createdAt: new Date() };
-      await updateGame(racingDb, created.id, ana, gameInputSchema.parse(game({ notes: 'too late' })));
+      await expect(updateGame(racingDb, created.id, ana, gameInputSchema.parse(game({ notes: 'too late' })))).rejects.toMatchObject({ status: 404 });
       const { rows } = await testPool().query('select 1 from game_players where game_id = $1', [created.id]);
       expect(rows).toHaveLength(0);
       expect((await call('GET', `/games/${created.id}`)).status).toBe(404);
