@@ -1,10 +1,14 @@
 import {
+  canEditGame,
   canManageGroup,
+  canMoveInto,
   canRemoveMember,
   groupBodySchema,
+  moveInSchema,
   groupsQuerySchema,
   INVITE_TOKEN_PATTERN,
   updateMemberSchema,
+  type MoveIn,
 } from '@mecatol/shared';
 import { Hono, type Context } from 'hono';
 import { requireUser } from '../auth/middleware.js';
@@ -24,8 +28,10 @@ import {
   revokeInvite,
   setMemberRole,
 } from '../db/groups.js';
+import { listDuplicateGames } from '../db/games.js';
+import { movePlayers, previewMove, type MoveRequest } from '../db/moves.js';
 import type { AppEnv } from '../env.js';
-import { forbidden, notFound, parseId, parseOr400 } from '../http-error.js';
+import { forbidden, HttpError, notFound, parseId, parseOr400 } from '../http-error.js';
 
 const body = (c: Context<AppEnv>) => c.req.json().catch(() => null);
 const origin = (c: Context<AppEnv>) => new URL(c.req.url).origin;
@@ -45,6 +51,25 @@ async function loadManagedGroup(c: Context<AppEnv>) {
   const loaded = await loadGroup(c);
   if (!canManageGroup(c.var.user, loaded.role)) throw ownersOnly();
   return loaded;
+}
+
+/**
+ * Checks a move-in body and who's asking: a member of `:id` who owns the source group, or an admin.
+ * 404 if either group is gone (the preview says so too).
+ */
+async function loadMoveIn(c: Context<AppEnv>): Promise<{ db: ReturnType<typeof getDb>; req: MoveRequest }> {
+  const input: MoveIn = parseOr400(moveInSchema, await body(c));
+  const targetGroupId = parseId(c.req.param('id') ?? '', 'Group');
+  if (input.sourceGroupId === targetGroupId) throw new HttpError(400, 'Pick a different group to move players from');
+  const db = getDb(c.env.DATABASE_URL);
+  const [targetRole, sourceRole] = await Promise.all([
+    getGroupRole(db, targetGroupId, c.var.user.id),
+    getGroupRole(db, input.sourceGroupId, c.var.user.id),
+  ]);
+  if (!canMoveInto(c.var.user, targetRole, sourceRole)) {
+    throw forbidden(targetRole ? 'You can only move players out of a group you own' : 'Join this group before moving players into it');
+  }
+  return { db, req: { sourceGroupId: input.sourceGroupId, targetGroupId, mappings: input.mappings, merge: null } };
 }
 
 export const groupsRoute = new Hono<AppEnv>()
@@ -104,6 +129,22 @@ export const groupsRoute = new Hono<AppEnv>()
     const invite = await createInvite(db, id, c.var.user, origin(c));
     if (!invite) throw ownersOnly();
     return c.json(invite, 201);
+  })
+  /** What moving players from another group into this one would do. Body: { sourceGroupId, mappings }. */
+  .post('/:id/move-in/preview', requireUser, async (c) => {
+    const { db, req } = await loadMoveIn(c);
+    return c.json(await previewMove(db, req));
+  })
+  /** Moves the players, and the games all of whose players move. 409 (with the preview) if anything stops it. */
+  .post('/:id/move-in', requireUser, async (c) => {
+    const { db, req } = await loadMoveIn(c);
+    return c.json(await movePlayers(db, req, c.var.user));
+  })
+  /** Games that look logged twice: same date and same seats. Members and admins. */
+  .get('/:id/duplicate-games', requireUser, async (c) => {
+    const { db, id, role } = await loadGroup(c);
+    if (!canEditGame(c.var.user, role)) throw forbidden('Only members of this group or an admin can see this');
+    return c.json(await listDuplicateGames(db, id));
   })
   /** Revoke a link. People who joined with it stay. */
   .delete('/:id/invites/:token', requireUser, async (c) => {

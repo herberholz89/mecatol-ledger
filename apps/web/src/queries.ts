@@ -17,6 +17,12 @@ export const queryKeys = {
   groups: ['groups'] as const,
   group: (id: number) => ['groups', 'one', id] as const,
   groupInvites: (id: number) => ['groups', 'one', id, 'invites'] as const,
+  /** Under `games`, so logging or deleting a game refreshes it. */
+  duplicateGames: (groupId: number) => ['games', 'duplicates', groupId] as const,
+  /** Under `groups`, so group changes refresh it. */
+  adminGroups: ['groups', 'all'] as const,
+  /** Not cached between visits: a preview is only good for the current mapping. */
+  movePreview: (kind: 'move-in' | 'merge-in', ...args: unknown[]) => ['move-preview', kind, ...args] as const,
   invite: (token: string) => ['invite', token] as const,
   /** Per user, so signing in as someone else doesn't show the last person's groups. */
   myGroups: (userId: string) => ['groups', 'mine', userId] as const,

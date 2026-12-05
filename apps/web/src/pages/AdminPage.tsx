@@ -1,7 +1,7 @@
 import { EXPANSION_LABELS, EXPANSIONS, type AdminUser, type Expansion, type Faction, type Role } from '@mecatol/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
-import { Navigate } from 'react-router';
+import { Link, Navigate } from 'react-router';
 import { createFaction, createFactionAlias, deleteFactionAlias, fetchUsers, updateFaction, updateUser } from '../api.js';
 import { buttonClass, FormError, inputClass } from '../components/form.js';
 import { queryKeys, useFactionAliases, useFactions } from '../queries.js';
@@ -37,6 +37,15 @@ export function AdminPage() {
           Factions, aliases and roles. To delete any game, open it from the games list: admins see Edit and Delete on every game.
         </p>
       </div>
+      <section className={sectionClass}>
+        <h2 className="text-lg font-medium">Groups</h2>
+        <p className="text-sm text-slate-500">
+          Fix duplicate rosters without waiting for invites: merge one group into another, or add a user to a group from its page.
+        </p>
+        <Link to="/admin/groups/merge" className="text-sm text-indigo-600 hover:underline dark:text-indigo-400">
+          Merge a group into another →
+        </Link>
+      </section>
       <FactionsAdmin />
       <AliasesAdmin />
       <UsersAdmin myId={me.data.id} />

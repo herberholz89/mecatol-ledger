@@ -103,6 +103,8 @@ async function resolveRefs(
   return { newNames, idByName };
 }
 
+const rosterChanged = () => new HttpError(409, 'Your roster changed while importing. Reload the page and try again.');
+
 /** A new batch named `sourceName`, or the existing batch `batchId` (only its creator can add to it). */
 type Target = { sourceName: string } | { batchId: number };
 
@@ -111,6 +113,8 @@ type Target = { sourceName: string } | { batchId: number };
  * or nothing without a transaction (data-modifying CTEs over Neon's HTTP driver). Game ids are
  * drawn from the sequence up front so seats can refer to them; they're drawn in order, so games
  * keep the order they were sent in. Returns null when adding to a batch that isn't the user's.
+ * Existing players are locked `for share` and must still be in the group, as in createGame, so a
+ * move-in or group merge can't take them elsewhere halfway.
  *
  * Archived players and factions are allowed: imports are history.
  */
@@ -135,17 +139,23 @@ async function insertGames(db: Queryable, user: AppUser, target: Target, groupId
     });
   });
 
+  const existingIds = [...new Set(seatPlayer.filter((id): id is number => id !== null))];
+
   // $2 is the new batch's name or the existing batch's id. Everything below is guarded by `b`, so
-  // nothing is written when the batch isn't found.
+  // nothing is written when the batch isn't found or a player left the group.
+  const playersOk = '(select count(*) from locked) = cardinality($15::int[])';
   const batchCte =
     'sourceName' in target
-      ? 'insert into import_batches (created_by, source_name) values ($1, $2::text) returning id, source_name, created_at'
-      : 'select id, source_name, created_at from import_batches where id = $2::int and created_by = $1';
+      ? `insert into import_batches (created_by, source_name) select $1, $2::text where ${playersOk}
+         returning id, source_name, created_at`
+      : `select id, source_name, created_at from import_batches where id = $2::int and created_by = $1 and ${playersOk}`;
 
   try {
-    const [row] = await rows<BatchRow & { new_players: number }>(
+    const [row] = await rows<(BatchRow | { [K in keyof BatchRow]: null }) & { new_players: number; players_ok: boolean }>(
       db,
-      `with b as (
+      `with locked as (
+         select id from players where id = any($15::int[]) and group_id = $14::int for share
+       ), b as (
          ${batchCte}
        ), new_p as (
          insert into players (name, created_by, group_id)
@@ -172,8 +182,9 @@ async function insertGames(db: Queryable, user: AppUser, target: Target, groupId
        )
        select b.id, b.source_name, b.created_at,
               ((select count(*) from games where import_batch_id = b.id) + (select count(*) from g))::int as games,
-              (select count(*) from new_p)::int as new_players
-       from b`,
+              (select count(*) from new_p)::int as new_players,
+              ${playersOk} as players_ok
+       from (select) as one left join b on true`,
       [
         user.id,
         'sourceName' in target ? target.sourceName : target.batchId,
@@ -189,14 +200,15 @@ async function insertGames(db: Queryable, user: AppUser, target: Target, groupId
         seatPoints,
         seatWinner,
         groupId,
+        existingIds,
       ],
     );
-    return row ? { ...toSummary(row), newPlayers: row.new_players } : null;
+    if (!row) throw new Error('import statement returned no row');
+    if (!row.players_ok) throw rosterChanged();
+    return row.id === null ? null : { ...toSummary(row), newPlayers: row.new_players };
   } catch (err) {
     // Someone added one of the new names to the group between the check and the insert.
-    if (isUniqueViolation(err, 'players_roster_name_unique')) {
-      throw new HttpError(409, 'Your roster changed while importing. Reload the page and try again.');
-    }
+    if (isUniqueViolation(err, 'players_roster_name_unique')) throw rosterChanged();
     throw err;
   }
 }

@@ -5,6 +5,7 @@ import { createBrowserRouter, RouterProvider } from 'react-router';
 import './index.css';
 import { Layout } from './Layout.js';
 import { AccountPage } from './pages/AccountPage.js';
+import { AdminMergePage } from './pages/AdminMergePage.js';
 import { AdminPage } from './pages/AdminPage.js';
 import { GameDetailPage } from './pages/GameDetailPage.js';
 import { GameFormPage } from './pages/GameFormPage.js';
@@ -13,6 +14,7 @@ import { GroupPage } from './pages/GroupPage.js';
 import { HomePage } from './pages/HomePage.js';
 import { ImportPage } from './pages/import/ImportPage.js';
 import { JoinPage } from './pages/JoinPage.js';
+import { MoveInPage } from './pages/MoveInPage.js';
 import { NotFoundPage } from './pages/NotFoundPage.js';
 import { SignInPage } from './pages/SignInPage.js';
 import { FactionDetailPage } from './pages/stats/FactionDetailPage.js';
@@ -39,10 +41,12 @@ const router = createBrowserRouter([
       { path: 'players/:id', element: <PlayerDetailPage /> },
       { path: 'import', element: <ImportPage /> },
       { path: 'groups/:id', element: <GroupPage /> },
+      { path: 'groups/:id/move-in', element: <MoveInPage /> },
       { path: 'join/:token', element: <JoinPage /> },
       { path: 'signin', element: <SignInPage /> },
       { path: 'account', element: <AccountPage /> },
       { path: 'admin', element: <AdminPage /> },
+      { path: 'admin/groups/merge', element: <AdminMergePage /> },
       { path: '*', element: <NotFoundPage /> },
     ],
   },

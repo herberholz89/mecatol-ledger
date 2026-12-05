@@ -12,8 +12,6 @@ export function getDb(databaseUrl: string): Db {
   const sql = neon(databaseUrl);
   return {
     query: async (text, values) => ({ rows: await sql.query(text, values) }),
-    batch: async (statements) => {
-      await sql.transaction(statements.map((s) => sql.query(s.text, s.values)));
-    },
+    batch: async (statements) => (await sql.transaction(statements.map((s) => sql.query(s.text, s.values)))) as unknown[][],
   };
 }

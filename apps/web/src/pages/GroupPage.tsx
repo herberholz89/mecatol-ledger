@@ -1,5 +1,6 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import {
+  canEditGame,
   canManageGroup,
   canRemoveMember,
   GROUP_NAME_MAX,
@@ -13,9 +14,22 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
-import { useNavigate, useParams } from 'react-router';
-import { ApiError, createInvite, deleteGroup, fetchGroup, fetchInvites, removeMember, renameGroup, revokeInvite, setMemberRole } from '../api.js';
-import { buttonClass, Field, FormError, smallButtonClass } from '../components/form.js';
+import { Link, useNavigate, useParams } from 'react-router';
+import {
+  addGroupMember,
+  ApiError,
+  createInvite,
+  deleteGroup,
+  fetchGroup,
+  fetchInvites,
+  fetchUsers,
+  removeMember,
+  renameGroup,
+  revokeInvite,
+  setMemberRole,
+} from '../api.js';
+import { DuplicateGames } from '../components/DuplicateGames.js';
+import { buttonClass, Field, FormError, inputClass, smallButtonClass } from '../components/form.js';
 import { queryKeys } from '../queries.js';
 import { useGroups } from '../useGroups.js';
 import { useMe } from '../useMe.js';
@@ -52,6 +66,7 @@ export function GroupPage() {
   const g = group.data;
   const role = roleIn(g.id);
   const manages = canManageGroup(me.data, role);
+  const isAdmin = me.data?.role === 'admin';
   return (
     <section className="max-w-2xl space-y-8">
       <div className="space-y-2">
@@ -68,7 +83,9 @@ export function GroupPage() {
       </div>
       {manages && <RenameGroup group={g} />}
       <Members group={g} manages={manages} />
+      {isAdmin && <AddMember group={g} />}
       {manages && <Invites groupId={g.id} />}
+      {canEditGame(me.data, role) && <PlayersAndGames group={g} member={!!role} />}
       {manages && <DeleteGroup group={g} />}
     </section>
   );
@@ -177,6 +194,62 @@ function MemberRow({ groupId, member, manages, lastOwner }: { groupId: number; m
       </div>
       <FormError message={error} />
     </li>
+  );
+}
+
+/** Admins add a user without an invite. They aren't asked; they can leave at any time. */
+function AddMember({ group }: { group: GroupDetail }) {
+  const refresh = useRefreshGroup(group.id);
+  const users = useQuery({ queryKey: queryKeys.users, queryFn: fetchUsers });
+  const [userId, setUserId] = useState('');
+  const add = useMutation({
+    mutationFn: () => addGroupMember(group.id, userId),
+    onSuccess: async () => {
+      setUserId('');
+      await refresh();
+    },
+  });
+  const inGroup = new Set(group.members.map((m) => m.userId));
+  const candidates = (users.data ?? []).filter((u) => !inGroup.has(u.id));
+  return (
+    <section className="space-y-3 border-t border-slate-200 pt-6 dark:border-slate-800">
+      <h2 className="text-lg font-medium">Add a user (admin)</h2>
+      <p className="text-sm text-slate-600 dark:text-slate-400">Adds them as a member without an invite link. They aren&apos;t asked first and can leave at any time.</p>
+      <FormError message={users.error?.message ?? add.error?.message ?? null} />
+      <div className="flex flex-wrap gap-3">
+        <select className={`${inputClass} max-w-sm`} aria-label="User to add" value={userId} onChange={(e) => setUserId(e.target.value)}>
+          <option value="">Pick a user…</option>
+          {candidates.map((u) => (
+            <option key={u.id} value={u.id}>
+              {u.displayName ? `${u.displayName} (${u.email})` : u.email}
+            </option>
+          ))}
+        </select>
+        <button type="button" className={buttonClass} disabled={!userId || add.isPending} onClick={() => add.mutate()}>
+          {add.isPending ? 'Adding…' : 'Add member'}
+        </button>
+      </div>
+    </section>
+  );
+}
+
+/** For members and admins: bring players in from another group, and spot games logged twice. */
+function PlayersAndGames({ group, member }: { group: GroupDetail; member: boolean }) {
+  return (
+    <section className="space-y-3 border-t border-slate-200 pt-6 dark:border-slate-800">
+      <h2 className="text-lg font-medium">Players and games</h2>
+      {member && (
+        <p className="text-sm text-slate-600 dark:text-slate-400">
+          Have the same people in a roster of your own?{' '}
+          <Link to={`/groups/${group.id}/move-in`} className="text-indigo-600 hover:underline dark:text-indigo-400">
+            Move players into this group
+          </Link>{' '}
+          and their games come along.
+        </p>
+      )}
+      <h3 className="font-medium">Possible duplicate games</h3>
+      <DuplicateGames groupId={group.id} showEmpty />
+    </section>
   );
 }
 

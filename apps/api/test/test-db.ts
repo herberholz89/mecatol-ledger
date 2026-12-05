@@ -24,8 +24,10 @@ export function testDb(): Db {
       const client = await p.connect();
       try {
         await client.query('begin');
-        for (const s of statements) await client.query(s.text, s.values);
+        const results: unknown[][] = [];
+        for (const s of statements) results.push((await client.query(s.text, s.values)).rows);
         await client.query('commit');
+        return results;
       } catch (err) {
         await client.query('rollback');
         throw err;

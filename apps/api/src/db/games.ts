@@ -123,6 +123,37 @@ export async function listGames(db: Queryable, query: GamesQuery, userId: string
   };
 }
 
+/**
+ * Possible duplicates in a group: sets of games with the same date (or all undated) and the same
+ * seats (player, faction, points). Catches two members logging the same game. At most 50 sets.
+ */
+export async function listDuplicateGames(db: Queryable, groupId: number): Promise<{ games: GameSummary[] }[]> {
+  const result = await rows<SummaryRow & { set_no: number }>(
+    db,
+    `with sig as (
+       select g.id, g.played_on,
+              string_agg(gp.player_id || ':' || gp.faction_id || ':' || gp.points, ',' order by gp.player_id) as seats
+       from games g join game_players gp on gp.game_id = g.id
+       where g.group_id = $1 group by g.id
+     ), sets as (
+       select array_agg(id order by id) as ids from sig group by played_on, seats having count(*) > 1
+       order by min(id) limit 50
+     ), numbered as (
+       select ids, row_number() over (order by ids[1])::int as set_no from sets
+     )
+     select ${SUMMARY_COLUMNS}, n.set_no
+     from numbered n join game_summary gs on gs.game_id = any(n.ids) ${SUMMARY_JOINS}
+     order by n.set_no, gs.game_id`,
+    [groupId],
+  );
+  const sets: { games: GameSummary[] }[] = [];
+  for (const r of result) {
+    const set = (sets[r.set_no - 1] ??= { games: [] });
+    set.games.push(toSummary(r));
+  }
+  return sets;
+}
+
 export async function getGame(db: Queryable, id: number): Promise<GameDetail | undefined> {
   const [row] = await rows<DetailRow>(
     db,
@@ -223,9 +254,16 @@ const seatArrays = (game: GameInput) => [
   game.seats.map((s) => s.points),
 ];
 
+/** 409 for a write whose players moved to another group (or were merged away) after it was checked. */
+export const playersMoved = () => new HttpError(409, "Some of this game's players were moved to another group or merged. Reload and try again.");
+
 /**
  * Logs a game in a group the user is in (admins: any group), with that group's players. The game and its seats are inserted by one statement, so
  * they're atomic without a transaction (data-modifying CTEs). Returns the new game id.
+ *
+ * Players can move between groups (move-in, group merge), so the statement locks its players `for share`
+ * and inserts only if all of them are still in the group. A move that commits while it waits for the lock
+ * is seen: Postgres re-checks a locked row's `where` against its newest version.
  */
 export async function createGame(db: Queryable, user: AppUser, game: CreateGame): Promise<number> {
   const ctx = await loadWriteContext(db, user.id, game.seats, { groupId: game.groupId });
@@ -234,9 +272,13 @@ export async function createGame(db: Queryable, user: AppUser, game: CreateGame)
   checkSeatRefs(ctx, game.seats);
   const [row] = await rows<{ id: number }>(
     db,
-    `with g as (
+    `with locked as (
+       select id from players where id = any($7::int[]) and group_id = $10 for share
+     ), g as (
        insert into games (played_on, vp_target, ended_early, notes, created_by, group_id)
-       values ($1, $2, $3, $4, $5, $10) returning id
+       select $1, $2, $3, $4, $5, $10
+       where (select count(*) from locked) = cardinality($7::int[])
+       returning id
      ), seats as (
        insert into game_players (game_id, player_id, faction_id, points, is_winner)
        select g.id, s.player_id, s.faction_id, s.points, s.player_id = $6
@@ -245,7 +287,7 @@ export async function createGame(db: Queryable, user: AppUser, game: CreateGame)
      select id from g`,
     [game.playedOn, game.vpTarget, game.endedEarly, game.notes, user.id, game.winnerPlayerId, ...seatArrays(game), game.groupId],
   );
-  if (!row) throw new Error('insert into games returned no row');
+  if (!row) throw playersMoved();
   return row.id;
 }
 
@@ -255,8 +297,9 @@ export async function createGame(db: Queryable, user: AppUser, game: CreateGame)
  *
  * The update, seat delete and seat insert run as one batch (an HTTP transaction). They can't be one
  * statement: CTE parts run in no fixed order, so re-inserting a seat key the same statement deletes
- * could collide. Each statement repeats `id = $1` and the group, so a game deleted or moved after the
- * checks above leaves the batch doing nothing and the route answers 404.
+ * could collide. The batch first locks the seats' players `for share`, so they can't change group
+ * until it commits; then each statement repeats "the game and all its players are in the group". A
+ * game deleted or moved, or a player moved, after the checks above leaves the batch doing nothing.
  */
 export async function updateGame(db: Db, id: number, user: AppUser, game: GameInput): Promise<void> {
   const ctx = await loadWriteContext(db, user.id, game.seats, { gameId: id });
@@ -264,23 +307,33 @@ export async function updateGame(db: Db, id: number, user: AppUser, game: GameIn
   if (!canEditGame(user, ctx.role)) throw forbidden("Only members of this game's group or an admin can change it");
   checkSeatRefs(ctx, game.seats);
 
-  const groupId = ctx.group_id;
-  const target = 'select id from games where id = $1 and group_id is not distinct from $2::int';
-  await db.batch([
+  const [playerIds, factionIds, points] = seatArrays(game);
+  // $1 game, $2 group, $3 seat players. Written on the games row itself (not `id in (select …)`), so a
+  // move that commits while the update waits for the row is re-checked against the moved row.
+  const guard = `id = $1 and group_id = $2::int
+    and (select count(*) from players where id = any($3::int[]) and group_id = $2::int) = cardinality($3::int[])`;
+  const target = `select id from games where ${guard}`;
+  const [, updated] = await db.batch([
+    { text: 'select id from players where id = any($1::int[]) order by id for share', values: [playerIds] },
     {
-      text: `update games set played_on = $3, vp_target = $4, ended_early = $5, notes = $6,
-               updated_at = now(), updated_by = $7
-             where id in (${target})`,
-      values: [id, groupId, game.playedOn, game.vpTarget, game.endedEarly, game.notes, user.id],
+      text: `update games set played_on = $4, vp_target = $5, ended_early = $6, notes = $7,
+               updated_at = now(), updated_by = $8
+             where ${guard} returning id`,
+      values: [id, ctx.group_id, playerIds, game.playedOn, game.vpTarget, game.endedEarly, game.notes, user.id],
     },
-    { text: `delete from game_players where game_id in (${target})`, values: [id, groupId] },
+    { text: `delete from game_players where game_id in (${target})`, values: [id, ctx.group_id, playerIds] },
     {
       text: `insert into game_players (game_id, player_id, faction_id, points, is_winner)
-             select t.id, s.player_id, s.faction_id, s.points, s.player_id = $3
-             from (${target}) t, unnest($4::int[], $5::int[], $6::int[]) as s(player_id, faction_id, points)`,
-      values: [id, groupId, game.winnerPlayerId, ...seatArrays(game)],
+             select t.id, s.player_id, s.faction_id, s.points, s.player_id = $4
+             from (${target}) t, unnest($3::int[], $5::int[], $6::int[]) as s(player_id, faction_id, points)`,
+      values: [id, ctx.group_id, playerIds, game.winnerPlayerId, factionIds, points],
     },
   ]);
+  if (updated && updated.length > 0) return;
+  const [now] = await rows<{ group_id: number }>(db, 'select group_id from games where id = $1', [id]);
+  if (!now) throw notFound('Game');
+  if (now.group_id !== ctx.group_id) throw new HttpError(409, 'This game was moved to another group. Reload and try again.');
+  throw playersMoved();
 }
 
 /** The member who logged it, a group owner, or an admin (canDeleteGame in SQL). Seats go with the game (on delete cascade). */

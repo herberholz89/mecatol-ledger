@@ -1,6 +1,6 @@
 # Mecatol Ledger — V2 Plan
 
-Status: **Decisions confirmed 2026-12-04** (see the decision log at the bottom). V2.1, V2.2 and V2.2.1 are built (see their milestone notes); the rest isn't. Next: V2.3.
+Status: **Decisions confirmed 2026-12-04** (see the decision log at the bottom). V2.1, V2.2, V2.2.1 and V2.3 are built (see their milestone notes); the rest isn't. Next: V2.4.
 
 ## Goal
 Friends who play together share one roster, so a game logged by any of them counts for everyone and nobody shows up twice. On top of that: head-to-head records and Elo ratings.
@@ -178,6 +178,7 @@ POST   /api/invites/:token/accept            (user)
 POST   /api/groups/:id/move-in/preview       (user)  body: { sourceGroupId, mappings[] }
 POST   /api/groups/:id/move-in               (user)  same body; re-validated server-side
 GET    /api/groups/:id/duplicate-games       (member)
+GET    /api/admin/groups                     (admin)  every group, with counts and owners
 POST   /api/admin/groups/:id/members         (admin)  body: { userId }
 POST   /api/admin/groups/:id/merge-in/preview (admin) body: { sourceGroupId, mappings[], keepOwners }
 POST   /api/admin/groups/:id/merge-in        (admin)  same body; re-validated server-side
@@ -211,7 +212,15 @@ GET    /api/stats/seats?groupId=             (compact seat list for Elo in the b
    - Lock the group row first, like the membership changes. Then one statement deletes the group's players and the group, guarded by "caller is an owner (or admin)" and "no games". 404 for a missing group, 403 for non-owners, 409 for a group with games or your only group.
    - Web: a "Delete group" section on `/groups/:id` for owners and admins, with a confirmation. It's disabled with an explanation while the group has games. After a delete, the header switcher falls back to another group and group queries are refetched.
    - Tests: owner deletes an empty group (members, invites and players go too); a member gets 403; a group with games and your last group get 409; an admin can delete any empty group.
-4. **V2.3 Move players into a group.** First write that moves players between groups, so game, import and merge writes must then lock the players they use (`for share`) or repeat "player is in the game's group" in every statement. V2.1 checks it before writing, which is enough while players never move. Mapping wizard, game moves, duplicate-game finder, plus the admin tools (add member directly, merge group into group), which reuse the same mapping UI and write logic. **This finishes the scenario**, either by invite + move-in or by an admin merge.
+4. **V2.3 Move players into a group** ✅. No schema change. First write that moves players between groups, so game, import and merge writes must then lock the players they use (`for share`) or repeat "player is in the game's group" in every statement. V2.1 checks it before writing, which is enough while players never move. Mapping wizard, game moves, duplicate-game finder, plus the admin tools (add member directly, merge group into group), which reuse the same mapping UI and write logic. **This finishes the scenario**, either by invite + move-in or by an admin merge.
+   - Body of move-in and merge-in: `{ sourceGroupId, mappings: [{ playerId, intoPlayerId | null }] }` (+ `keepOwners` for a merge). Players left out of a move-in stay behind; a merge must list every source player. Both answer with the preview (`merged`, `added`, `games`, `members`, `blocking`, `problems`); a commit that's stopped answers 409 with the preview.
+   - Problems: a player no longer in its group, "add as new" with a name the target already has (no renaming on the way in: map onto that player, or rename one first), two different claims colliding (including an account that already claimed someone in the target), and two players who sat in the same game mapped onto one.
+   - **Locking.** `createGame` and imports lock their existing players `for share` in the same statement and write only if all are still in the group (Postgres re-checks a locked row against its newest version). `updateGame` and the player merge lock their players first in the batch and repeat the group check in every statement. A move locks the players involved, then the source games they played, then both groups, then does everything in one guarded statement. A write that loses the race answers 409.
+   - `Db.batch` now resolves to each statement's rows, so a batch can tell whether its guarded write ran.
+   - Moving out of a personal group leaves it in place, empty. An import batch can end up with games in several groups; undo still deletes all of them.
+   - Duplicates: same `played_on` (or both undated) and the same (player, faction, points) seats; VP target, notes and "ended early" are ignored. At most 50 sets. Members and admins (`GET /api/groups/:id/duplicate-games`).
+   - Admin: `GET /api/admin/groups` (not in the first plan) lists every group for the merge page. Adding a member who's already in the group changes nothing, even for an owner. A merge adds source members who aren't in the target yet; with "keep owners", source owners become (or stay) target owners.
+   - Web: `/groups/:id/move-in` (source picker of groups you own, mapping table with pick boxes, live preview, "Pick them" for blocking games, duplicates after the move), a "Players and games" section on the group page (move-in link and duplicates), "Add a user (admin)" on the group page, and `/admin/groups/merge`. The move-in page lists only groups you own as sources; admins merge other groups from the admin page.
 5. **V2.4 Claims per group.** One claim per group, claimant-only rename, "My stats" across groups.
 6. **V2.5 Head-to-head.**
 7. **V2.6 Elo ratings.**

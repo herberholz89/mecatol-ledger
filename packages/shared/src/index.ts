@@ -7,3 +7,4 @@ export * from './imports.js';
 export * from './import/index.js';
 export * from './stats.js';
 export * from './admin.js';
+export * from './moves.js';
