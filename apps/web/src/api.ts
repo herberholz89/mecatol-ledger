@@ -109,6 +109,7 @@ export const fetchMyGroups = () => request('/groups?mine=true', myGroupSchema.ar
 export const createGroup = (body: GroupBody) => request('/groups', myGroupSchema, json('POST', body));
 export const fetchGroup = (id: number) => request(`/groups/${id}`, groupDetailSchema);
 export const renameGroup = (id: number, body: GroupBody) => request(`/groups/${id}`, groupDetailSchema, json('PATCH', body));
+export const deleteGroup = (id: number) => request(`/groups/${id}`, z.null(), { method: 'DELETE' });
 export const removeMember = (groupId: number, userId: string) => request(`/groups/${groupId}/members/${userId}`, z.null(), { method: 'DELETE' });
 export const setMemberRole = (groupId: number, userId: string, role: GroupRole) =>
   request(`/groups/${groupId}/members/${userId}`, groupDetailSchema, json('PATCH', { role }));

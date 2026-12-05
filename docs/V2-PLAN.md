@@ -1,6 +1,6 @@
 # Mecatol Ledger — V2 Plan
 
-Status: **Decisions confirmed 2026-12-04** (see the decision log at the bottom). V2.1 and V2.2 are built (see their milestone notes); the rest isn't. Next: V2.3.
+Status: **Decisions confirmed 2026-12-04** (see the decision log at the bottom). V2.1, V2.2 and V2.2.1 are built (see their milestone notes); the rest isn't. Next: V2.3.
 
 ## Goal
 Friends who play together share one roster, so a game logged by any of them counts for everyone and nobody shows up twice. On top of that: head-to-head records and Elo ratings.
@@ -41,6 +41,7 @@ Alternatives considered:
 | Rename a **claimed** player | | Only the claimant | Only the claimant | ✅ |
 | Claim a player ("This is me") | | ✅ (one per group) | ✅ | ✅ |
 | Invite links, remove members, rename group | | | ✅ | ✅ |
+| Delete a group with no games | | | ✅ | ✅ |
 | Move players into another group | | Must be a member of the target group **and** owner of the source group | | ✅ |
 | Add a user to a group directly (no invite) | | | | ✅ |
 | Merge a whole group into another group | | | | ✅ |
@@ -118,6 +119,13 @@ The header gets a group picker (it's hidden while you only have your personal gr
 - `/join/:token`: sign in if needed, see the group's name and members, then press Join.
 - Leaving a group keeps the games you logged there. They belong to the group, not to you.
 
+### Deleting a group
+Groups can be created by mistake (any user can create one from the account page), so owners can delete them. Games are shared and deleting them can't be undone, so only a group with **no games** can be deleted:
+- Owners and admins delete a group from its page, after a confirmation. Its players (none of whom have played a game), members and invite links go with it, and so do claims on those players.
+- A group with games is refused with 409 ("Move or delete its games first"). An owner empties it by deleting the games or, from V2.3, by moving its players into another group. Admins use the V2.3 group merge, which deletes the emptied source group.
+- You can't delete your only group (409). Otherwise `GET /api/groups?mine=true` would quietly create a new personal group on your next visit.
+- If you delete your personal group and keep others, the next-oldest group you created is treated as personal for display-name renames. It's renamed only while it still has the default "‹name›'s games", so this is left as is.
+
 ### Move players into a group (cross-roster merge)
 Page: `/groups/:id/move-in`. It reuses the import page's name-mapping UI.
 1. Pick a source group you own (usually your personal group) and choose which of its players to bring in.
@@ -162,6 +170,7 @@ GET    /api/groups?mine=true                 POST /api/groups (user)
 GET    /api/groups/:id                       PATCH /api/groups/:id (owner/admin)
 DELETE /api/groups/:id/members/:userId       (owner/admin, or yourself to leave)
 PATCH  /api/groups/:id/members/:userId       (owner/admin)  body: { role }
+DELETE /api/groups/:id                       (owner/admin)  only when the group has no games
 POST   /api/groups/:id/invites               (owner/admin)  → { token, url, expiresAt }
 DELETE /api/groups/:id/invites/:token        (owner/admin)
 GET    /api/invites/:token                   (public preview: group name, member count)
@@ -196,11 +205,16 @@ GET    /api/stats/seats?groupId=             (compact seat list for Elo in the b
    - Leaving or being removed keeps your games and players in the group, and keeps any claim you have there.
    - Only a user's first group (their personal one) is renamed along with their display name; groups they create later keep their names.
    - Web: `/groups/:id` (rename, members and roles, invite links with copy and revoke), `/join/:token` (preview, sign in, join), and "My groups" with a new-group form on the account page. The game page links its group.
-   - Not built: deleting a group.
-3. **V2.3 Move players into a group.** First write that moves players between groups, so game, import and merge writes must then lock the players they use (`for share`) or repeat "player is in the game's group" in every statement. V2.1 checks it before writing, which is enough while players never move. Mapping wizard, game moves, duplicate-game finder, plus the admin tools (add member directly, merge group into group), which reuse the same mapping UI and write logic. **This finishes the scenario**, either by invite + move-in or by an admin merge.
-4. **V2.4 Claims per group.** One claim per group, claimant-only rename, "My stats" across groups.
-5. **V2.5 Head-to-head.**
-6. **V2.6 Elo ratings.**
+   - Not built: deleting a group (added in V2.2.1).
+3. **V2.2.1 Delete a group** ✅. No schema change. `DELETE /api/groups/:id` for owners and admins, only when the group has no games (see "Deleting a group" in section 4).
+   - The existing foreign keys back the rule: `group_members` and `group_invites` cascade, and `games.group_id` doesn't, so the database refuses to delete a group that still has games even if a game is logged at the same moment. A group without games has no seats, so its players can be deleted.
+   - Lock the group row first, like the membership changes. Then one statement deletes the group's players and the group, guarded by "caller is an owner (or admin)" and "no games". 404 for a missing group, 403 for non-owners, 409 for a group with games or your only group.
+   - Web: a "Delete group" section on `/groups/:id` for owners and admins, with a confirmation. It's disabled with an explanation while the group has games. After a delete, the header switcher falls back to another group and group queries are refetched.
+   - Tests: owner deletes an empty group (members, invites and players go too); a member gets 403; a group with games and your last group get 409; an admin can delete any empty group.
+4. **V2.3 Move players into a group.** First write that moves players between groups, so game, import and merge writes must then lock the players they use (`for share`) or repeat "player is in the game's group" in every statement. V2.1 checks it before writing, which is enough while players never move. Mapping wizard, game moves, duplicate-game finder, plus the admin tools (add member directly, merge group into group), which reuse the same mapping UI and write logic. **This finishes the scenario**, either by invite + move-in or by an admin merge.
+5. **V2.4 Claims per group.** One claim per group, claimant-only rename, "My stats" across groups.
+6. **V2.5 Head-to-head.**
+7. **V2.6 Elo ratings.**
 
 ### Later (v2.x or v3): game detail
 Objectives scored, round timing, and map/seats all add data entry to the game form and need their own tables (`objectives` seed, `game_objectives`, `game_rounds`, seat position / map string). They're independent of groups. Plan them once V2.1–2.4 are in use, starting with whichever the group actually wants to record.
@@ -215,6 +229,7 @@ Objectives scored, round timing, and map/seats all add data entry to the game fo
 - 2026-12-04: V2.1: until 0007, admins add players, games and imports only to groups they're in (see the V2.1 notes). Removing a claim moves from the roster owner to a group owner.
 - 2026-12-04: Admins can add a user to a group directly and merge one group into another, without invite links. Ships in V2.3.
 - 2026-12-04: V2.2: claiming requires group membership from V2.2 (not V2.4), because 0007 allows one claim per group.
+- 2026-12-04: V2.2.1: owners and admins can delete a group, but only when it has no games and isn't the caller's only group. Ships before V2.3.
 
 ## Appendix: how invites work
 1. A group owner opens the group page and clicks **Create invite link**. The API stores a random token with an expiry (7 days by default) and returns `https://…/join/<token>`.

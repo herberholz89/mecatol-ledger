@@ -38,6 +38,7 @@ const USERS = {
   ana: '11111111-1111-4111-8111-111111111111',
   ben: '22222222-2222-4222-8222-222222222222',
   boss: '33333333-3333-4333-8333-333333333333',
+  cleo: '44444444-4444-4444-8444-444444444444',
 } as const;
 type Who = keyof typeof USERS;
 
@@ -48,6 +49,7 @@ vi.mock('../src/auth/neon-auth.js', () => ({
       '11111111-1111-4111-8111-111111111111': 'ana',
       '22222222-2222-4222-8222-222222222222': 'ben',
       '33333333-3333-4333-8333-333333333333': 'boss',
+      '44444444-4444-4444-8444-444444444444': 'cleo',
     };
     const name = id && names[id];
     return name ? { user: { id, email: `${name}@example.com`, emailVerified: true }, setCookies: [] } : null;
@@ -445,6 +447,47 @@ describe.skipIf(!TEST_DATABASE_URL)('groups API', () => {
       const res = await call('POST', '/imports', { as: 'boss', body });
       expect(res.status).toBe(201);
       expect(createdImportSchema.parse(res.body).newPlayers).toBe(1);
+    });
+
+    it('lets owners and admins delete a group with no games, with its players, members and links', async () => {
+      const oops = myGroupSchema.parse((await call('POST', '/groups', { as: 'ana', body: { name: 'Oops' } })).body).id;
+      await addPlayer('ana', oops, 'Temp');
+      const link = groupInviteSchema.parse((await call('POST', `/groups/${oops}/invites`, { as: 'ana' })).body).token;
+      expect((await call('POST', `/invites/${link}/accept`, { as: 'ben' })).status).toBe(200);
+
+      expect((await call('DELETE', `/groups/${oops}`)).status).toBe(401);
+      expect((await call('DELETE', `/groups/${oops}`, { as: 'ben' })).status).toBe(403);
+      expect((await call('DELETE', '/groups/999999', { as: 'boss' })).status).toBe(404);
+      expect((await call('DELETE', `/groups/${oops}`, { as: 'ana' })).status).toBe(204);
+
+      expect((await call('GET', `/groups/${oops}`)).status).toBe(404);
+      expect((await call('GET', `/invites/${link}`)).status).toBe(404);
+      const left = await testPool().query(
+        `select (select count(*) from players where group_id = $1)::int as players,
+                (select count(*) from group_members where group_id = $1)::int as members,
+                (select count(*) from group_invites where group_id = $1)::int as invites`,
+        [oops],
+      );
+      expect(left.rows[0]).toEqual({ players: 0, members: 0, invites: 0 });
+      expect((await myGroups('ben')).map((g) => g.id)).not.toContain(oops);
+
+      // Admins delete any empty group, even one they aren't in.
+      const other = myGroupSchema.parse((await call('POST', '/groups', { as: 'ana', body: { name: 'Typo' } })).body).id;
+      expect((await call('DELETE', `/groups/${other}`, { as: 'boss' })).status).toBe(204);
+    });
+
+    it("refuses to delete a group with games, or the user's only group", async () => {
+      expect((await call('DELETE', `/groups/${club}`, { as: 'ana' })).status).toBe(409);
+      expect((await call('DELETE', `/groups/${club}`, { as: 'boss' })).status).toBe(409);
+      expect((await detail(club)).games).toBeGreaterThan(0);
+
+      const [personal] = await myGroups('cleo');
+      const only = must(personal).id;
+      expect((await call('DELETE', `/groups/${only}`, { as: 'cleo' })).status).toBe(409);
+      const second = myGroupSchema.parse((await call('POST', '/groups', { as: 'cleo', body: { name: 'Second' } })).body).id;
+      expect((await call('DELETE', `/groups/${only}`, { as: 'cleo' })).status).toBe(204);
+      expect((await call('DELETE', `/groups/${second}`, { as: 'cleo' })).status).toBe(409);
+      expect((await myGroups('cleo')).map((g) => g.id)).toEqual([second]);
     });
   });
 });
