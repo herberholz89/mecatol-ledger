@@ -15,6 +15,9 @@ export const queryKeys = {
   game: (id: number) => ['game', id] as const,
   users: ['users'] as const,
   groups: ['groups'] as const,
+  group: (id: number) => ['groups', 'one', id] as const,
+  groupInvites: (id: number) => ['groups', 'one', id, 'invites'] as const,
+  invite: (token: string) => ['invite', token] as const,
   /** Per user, so signing in as someone else doesn't show the last person's groups. */
   myGroups: (userId: string) => ['groups', 'mine', userId] as const,
 };

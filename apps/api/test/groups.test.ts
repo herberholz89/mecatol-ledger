@@ -1,6 +1,9 @@
 import {
   createdImportSchema,
   gameDetailSchema,
+  groupDetailSchema,
+  groupInviteSchema,
+  INVITE_TOKEN_PATTERN,
   gamesPageSchema,
   myGroupSchema,
   rosterPlayerSchema,
@@ -12,8 +15,9 @@ import { app } from '../src/app.js';
 import { UPDATE_DISPLAY_NAME_SQL } from '../src/db/users.js';
 import { closeTestPool, must, resetDatabase, TEST_DATABASE_URL, testPool } from './test-db.js';
 
-// Groups: personal groups, and what members, owners, outsiders and admins may do. Ben joins Ana's
-// group by SQL, since invites come in V2.2. Real routes and SQL; Neon Auth is faked as in games.test.ts.
+// Groups: personal groups, and what members, owners, outsiders and admins may do. In the first part
+// Ben joins Ana's group by SQL; the second part covers creating groups, invites and membership.
+// Real routes and SQL; Neon Auth is faked as in games.test.ts.
 
 vi.mock('../src/db/connections.js', async () => {
   const { testDb } = await import('./test-db.js');
@@ -143,7 +147,7 @@ describe.skipIf(!TEST_DATABASE_URL)('groups API', () => {
     expect((await myGroups('ana')).map((g) => g.name)).toEqual(['Thursday crew']);
   });
 
-  it('keeps people outside a group from adding players, games or imports to it, admins included', async () => {
+  it('keeps people outside a group from adding players, games or imports to it', async () => {
     cody = await addPlayer('ana', groupOf.ana, 'Cody');
     marcus = await addPlayer('ana', groupOf.ana, 'Marcus');
     benPlayer = await addPlayer('ben', groupOf.ben, 'Ben');
@@ -165,12 +169,15 @@ describe.skipIf(!TEST_DATABASE_URL)('groups API', () => {
         },
       ],
     };
-    for (const as of ['ben', 'boss'] as const) {
-      expect((await call('POST', '/players', { as, body: { groupId: groupOf.ana, name: 'X' } })).status).toBe(403);
-      expect((await call('POST', '/games', { as, body: game(groupOf.ana, cody, marcus) })).status).toBe(403);
-      expect((await call('POST', '/imports', { as, body: importBody })).status).toBe(403);
+    expect((await call('POST', '/players', { as: 'ben', body: { groupId: groupOf.ana, name: 'X' } })).status).toBe(403);
+    expect((await call('POST', '/games', { as: 'ben', body: game(groupOf.ana, cody, marcus) })).status).toBe(403);
+    expect((await call('POST', '/imports', { as: 'ben', body: importBody })).status).toBe(403);
+    for (const as of ['ana', 'boss'] as const) {
+      const missing = { ...importBody, groupId: 999999 };
+      expect((await call('POST', '/players', { as, body: { groupId: 999999, name: 'X' } })).status).toBe(404);
+      expect((await call('POST', '/games', { as, body: game(999999, cody, marcus) })).status).toBe(404);
+      expect((await call('POST', '/imports', { as, body: missing })).status).toBe(404);
     }
-    expect((await call('POST', '/players', { as: 'ana', body: { groupId: 999999, name: 'X' } })).status).toBe(403);
     expect((await call('POST', '/players', { as: 'ana', body: { name: 'X' } })).status).toBe(400);
     expect((await testPool().query('select 1 from games')).rows).toHaveLength(0);
     expect((await testPool().query('select 1 from import_batches')).rows).toHaveLength(0);
@@ -271,6 +278,173 @@ describe.skipIf(!TEST_DATABASE_URL)('groups API', () => {
       expect((await call('DELETE', `/games/${benGame}`, { as: 'ben' })).status).toBe(403);
       expect((await call('PATCH', `/players/${marcus}`, { as: 'ben', body: { name: 'X' } })).status).toBe(403);
       expect((await call('PUT', `/games/${benGame}`, { as: 'boss', body: game(groupOf.ana, cody, marcus) })).status).toBe(200);
+    });
+  });
+
+  describe('creating groups, invites and membership', () => {
+    let club: number;
+    let token: string;
+    const detail = async (id: number) => groupDetailSchema.parse((await call('GET', `/groups/${id}`)).body);
+    const members = async (id: number) => (await detail(id)).members.map((m) => [m.userId, m.role]);
+
+    it('creates a group with you as its owner', async () => {
+      expect((await call('POST', '/groups', { body: { name: 'Club' } })).status).toBe(401);
+      expect((await call('POST', '/groups', { as: 'ana', body: { name: '  ' } })).status).toBe(400);
+      const res = await call('POST', '/groups', { as: 'ana', body: { name: '  Club ' } });
+      expect(res.status).toBe(201);
+      const created = myGroupSchema.parse(res.body);
+      expect(created).toMatchObject({ name: 'Club', role: 'owner' });
+      club = created.id;
+      expect((await myGroups('ana')).map((g) => g.name)).toEqual(['Thursday crew', 'Club']);
+    });
+
+    it("renames only a user's first group along with them", async () => {
+      // Ana's display name is "Ana B" here, and her first group has its own name.
+      const res = await call('POST', '/groups', { as: 'ana', body: { name: "Ana B's games" } });
+      const second = myGroupSchema.parse(res.body).id;
+      await testPool().query(UPDATE_DISPLAY_NAME_SQL, [USERS.ana, 'Ana']);
+      expect((await detail(second)).name).toBe("Ana B's games");
+      await testPool().query('delete from groups where id = $1', [second]); // members go with it (on delete cascade)
+    });
+
+    it('shows anyone the group, its counts and members', async () => {
+      expect(await detail(groupOf.ana)).toMatchObject({ name: 'Thursday crew', players: 3, members: [{ userId: USERS.ana, displayName: 'Ana', role: 'owner' }] });
+      expect((await call('GET', '/groups/999999')).status).toBe(404);
+    });
+
+    it('lets owners and admins rename it', async () => {
+      expect((await call('PATCH', `/groups/${club}`, { as: 'ben', body: { name: 'Mine now' } })).status).toBe(403);
+      expect((await call('PATCH', `/groups/${club}`, { as: 'ana', body: { name: '' } })).status).toBe(400);
+      expect((await call('PATCH', `/groups/${club}`, { as: 'ana', body: { name: 'The club' } })).body).toMatchObject({ name: 'The club' });
+      expect((await call('PATCH', `/groups/${club}`, { as: 'boss', body: { name: 'Club' } })).body).toMatchObject({ name: 'Club' });
+      expect((await call('PATCH', '/groups/999999', { as: 'boss', body: { name: 'Club' } })).status).toBe(404);
+    });
+
+    it('lets owners and admins create and list invite links', async () => {
+      expect((await call('POST', `/groups/${club}/invites`, { as: 'ben' })).status).toBe(403);
+      const res = await call('POST', `/groups/${club}/invites`, { as: 'ana' });
+      expect(res.status).toBe(201);
+      const invite = groupInviteSchema.parse(res.body);
+      expect(invite.token).toMatch(INVITE_TOKEN_PATTERN);
+      expect(invite.url).toBe(`http://localhost/join/${invite.token}`);
+      expect(invite.createdByName).toBe('Ana');
+      const days = (Date.parse(invite.expiresAt) - Date.now()) / 86_400_000;
+      expect(days).toBeGreaterThan(6.9);
+      expect(days).toBeLessThan(7.1);
+      token = invite.token;
+
+      expect((await call('GET', `/groups/${club}/invites`, { as: 'ben' })).status).toBe(403);
+      const listed = groupInviteSchema.array().parse((await call('GET', `/groups/${club}/invites`, { as: 'boss' })).body);
+      expect(listed.map((i) => i.token)).toEqual([token]);
+    });
+
+    it('shows anyone with the link which group it is for', async () => {
+      expect((await call('GET', `/invites/${token}`)).body).toEqual({
+        groupId: club,
+        groupName: 'Club',
+        memberCount: 1,
+        expiresAt: expect.any(String) as string,
+      });
+      expect((await call('GET', '/invites/not-a-token')).status).toBe(404);
+      expect((await call('GET', `/invites/${'A'.repeat(22)}`)).status).toBe(404);
+    });
+
+    it('joins the group as a member, once', async () => {
+      expect((await call('POST', `/invites/${token}/accept`)).status).toBe(401);
+      const joined = await call('POST', `/invites/${token}/accept`, { as: 'ben' });
+      expect(joined.status).toBe(200);
+      expect(joined.body).toEqual({ id: club, name: 'Club', role: 'member' });
+      expect((await call('POST', `/invites/${token}/accept`, { as: 'ben' })).body).toEqual({ id: club, name: 'Club', role: 'member' });
+      expect((await call('POST', `/invites/${token}/accept`, { as: 'ana' })).body).toEqual({ id: club, name: 'Club', role: 'owner' });
+      expect(await members(club)).toEqual([
+        [USERS.ana, 'owner'],
+        [USERS.ben, 'member'],
+      ]);
+      expect((await myGroups('ben')).map((g) => g.id)).toContain(club);
+      // He can use the group right away.
+      expect((await call('POST', '/players', { as: 'ben', body: { groupId: club, name: 'Ben' } })).status).toBe(201);
+    });
+
+    it("doesn't let members manage invites, roles or other members", async () => {
+      expect((await call('POST', `/groups/${club}/invites`, { as: 'ben' })).status).toBe(403);
+      expect((await call('DELETE', `/groups/${club}/invites/${token}`, { as: 'ben' })).status).toBe(403);
+      expect((await call('PATCH', `/groups/${club}/members/${USERS.ben}`, { as: 'ben', body: { role: 'owner' } })).status).toBe(403);
+      expect((await call('DELETE', `/groups/${club}/members/${USERS.ana}`, { as: 'ben' })).status).toBe(403);
+      expect((await call('PATCH', `/groups/${club}/members/${USERS.ben}`, { as: 'ana', body: { role: 'boss' } })).status).toBe(400);
+    });
+
+    it('stops a revoked or expired link from working, but keeps who joined', async () => {
+      expect((await call('DELETE', `/groups/${club}/invites/${token}`, { as: 'ana' })).status).toBe(204);
+      expect((await call('GET', `/invites/${token}`)).status).toBe(410);
+      expect((await call('POST', `/invites/${token}/accept`, { as: 'boss' })).status).toBe(410);
+      expect((await call('GET', `/groups/${club}/invites`, { as: 'ana' })).body).toEqual([]);
+      expect(await members(club)).toHaveLength(2);
+      expect((await call('DELETE', `/groups/${club}/invites/${token}`, { as: 'ana' })).status).toBe(204);
+      expect((await call('DELETE', `/groups/${groupOf.ana}/invites/${token}`, { as: 'ana' })).status).toBe(404);
+
+      const old = groupInviteSchema.parse((await call('POST', `/groups/${club}/invites`, { as: 'ana' })).body).token;
+      await testPool().query(`update group_invites set expires_at = now() - interval '1 minute' where token = $1`, [old]);
+      expect((await call('GET', `/invites/${old}`)).status).toBe(410);
+      expect((await call('POST', `/invites/${old}/accept`, { as: 'boss' })).status).toBe(410);
+    });
+
+    it('lets owners change roles, and always keeps an owner', async () => {
+      const setRole = (as: Who, who: Who, role: string) => call('PATCH', `/groups/${club}/members/${USERS[who]}`, { as, body: { role } });
+      expect((await setRole('ana', 'ana', 'member')).status).toBe(409);
+      expect((await setRole('ana', 'ben', 'owner')).status).toBe(200);
+      expect((await setRole('ben', 'ana', 'member')).status).toBe(200);
+      expect((await setRole('ben', 'ben', 'member')).status).toBe(409);
+      expect((await call('DELETE', `/groups/${club}/members/${USERS.ben}`, { as: 'ben' })).status).toBe(409);
+      expect((await setRole('ben', 'boss', 'owner')).status).toBe(404);
+      expect((await setRole('boss', 'ana', 'owner')).status).toBe(200);
+      expect(await members(club)).toEqual([
+        [USERS.ana, 'owner'],
+        [USERS.ben, 'owner'],
+      ]);
+    });
+
+    it('keeps one owner when two owners leave at once', async () => {
+      const results = await Promise.all([
+        call('DELETE', `/groups/${club}/members/${USERS.ana}`, { as: 'ana' }),
+        call('DELETE', `/groups/${club}/members/${USERS.ben}`, { as: 'ben' }),
+      ]);
+      expect(results.map((r) => r.status).sort()).toEqual([204, 409]);
+      const left = await members(club);
+      expect(left).toHaveLength(1);
+      expect(left[0]?.[1]).toBe('owner');
+      // Put Ana back as the owner for the next tests.
+      await testPool().query(`delete from group_members where group_id = $1`, [club]);
+      await testPool().query(`insert into group_members (group_id, user_id, role) values ($1, $2, 'owner'), ($1, $3, 'member')`, [club, USERS.ana, USERS.ben]);
+    });
+
+    it('lets owners remove members, and members leave; their games stay', async () => {
+      const benClubPlayer = must((await testPool().query<{ id: number }>(`select id from players where group_id = $1 and name = 'Ben'`, [club])).rows[0]).id;
+      const anaClubPlayer = await addPlayer('ana', club, 'Ana');
+      const logged = await logGame('ben', club, benClubPlayer, anaClubPlayer);
+      expect((await call('DELETE', `/groups/${club}/members/${USERS.boss}`, { as: 'ana' })).status).toBe(404);
+      expect((await call('DELETE', `/groups/${club}/members/${USERS.ben}`, { as: 'boss' })).status).toBe(204);
+      expect((await call('DELETE', `/groups/${club}/members/${USERS.ben}`, { as: 'ben' })).status).toBe(404);
+      expect((await call('POST', '/players', { as: 'ben', body: { groupId: club, name: 'Again' } })).status).toBe(403);
+      expect((await call('GET', `/games/${logged.id}`)).body).toMatchObject({ group: { id: club } });
+
+      await testPool().query(`insert into group_members (group_id, user_id) values ($1, $2)`, [club, USERS.ben]);
+      expect((await call('DELETE', `/groups/${club}/members/${USERS.ben}`, { as: 'ben' })).status).toBe(204);
+      expect((await myGroups('ben')).map((g) => g.id)).not.toContain(club);
+    });
+
+    it('lets admins add players, games and imports to any group', async () => {
+      const bossPlayer = await addPlayer('boss', club, 'Guest');
+      const anaClubPlayer = must((await testPool().query<{ id: number }>(`select id from players where group_id = $1 and name = 'Ana'`, [club])).rows[0]).id;
+      expect((await logGame('boss', club, bossPlayer, anaClubPlayer)).group).toMatchObject({ id: club });
+      const seat = (player: object, faction: number, points: number) => ({ player, factionId: must(factionIds[faction]), points });
+      const body = {
+        groupId: club,
+        sourceName: 'admin.xlsx',
+        games: [{ playedOn: null, vpTarget: 10, endedEarly: false, notes: null, seats: [seat({ id: bossPlayer }, 0, 10), seat({ name: 'Visitor' }, 1, 4)], winner: 0 }],
+      };
+      const res = await call('POST', '/imports', { as: 'boss', body });
+      expect(res.status).toBe(201);
+      expect(createdImportSchema.parse(res.body).newPlayers).toBe(1);
     });
   });
 });

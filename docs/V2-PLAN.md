@@ -1,6 +1,6 @@
 # Mecatol Ledger — V2 Plan
 
-Status: **Decisions confirmed 2026-12-04** (see the decision log at the bottom). V2.1 is built (see its milestone notes); the rest isn't. Next: V2.2.
+Status: **Decisions confirmed 2026-12-04** (see the decision log at the bottom). V2.1 and V2.2 are built (see their milestone notes); the rest isn't. Next: V2.3.
 
 ## Goal
 Friends who play together share one roster, so a game logged by any of them counts for everyone and nobody shows up twice. On top of that: head-to-head records and Elo ratings.
@@ -187,7 +187,16 @@ GET    /api/stats/seats?groupId=             (compact seat list for Elo in the b
    - **Admins edit, delete and manage players in any group, but add players, games and imports only to groups they're in**, until 0007: before it, the `(created_by, name)` index would let an admin's own player names block players they add to someone else's group. The permission table above applies in full from V2.2.
    - Removing a claim: the claimant, a group owner, or an admin (before: the roster owner).
    - Web: `mine=true` in a page's URL means the selected group (sent as `groupId` when you're in several), so the "Only …'s games" checkbox and shared links follow the header switcher. Account page lists the selected group's players. No `me` toggle in the web app yet; "My stats" comes with V2.4.
-2. **V2.2 Invites & membership.** Migration 0007. Create or rename groups, invite links, join, leave, remove members, owner role.
+2. **V2.2 Invites & membership** ✅. Migration 0007. Create or rename groups, invite links, join, leave, remove members, owner role.
+   - 0007 backfills rows without a group, makes `group_id` required on players and games, and moves both unique indexes to the group under their old names. **Claims become one per group** in the database from here.
+   - So that per-group claims don't let strangers claim in every group, **claiming now requires membership** of the player's group (or admin), pulled forward from V2.4. Claimant-only rename and "My stats" stay in V2.4. The account page lists all of your claimed players.
+   - Admins add players, games and imports to any group (the V2.1 restriction is gone).
+   - API as in section 5, plus `GET /api/groups/:id/invites` (owners/admins) to list open links. `GET /api/groups/:id` is public and carries counts and members. `GET /api/invites/:token` answers 404 for unknown tokens and 410 for expired or revoked ones.
+   - A group keeps at least one owner: demoting or removing the last owner (including leaving) is refused with 409. Membership changes lock the group row first, so two owners leaving at once can't both succeed.
+   - Leaving or being removed keeps your games and players in the group, and keeps any claim you have there.
+   - Only a user's first group (their personal one) is renamed along with their display name; groups they create later keep their names.
+   - Web: `/groups/:id` (rename, members and roles, invite links with copy and revoke), `/join/:token` (preview, sign in, join), and "My groups" with a new-group form on the account page. The game page links its group.
+   - Not built: deleting a group.
 3. **V2.3 Move players into a group.** First write that moves players between groups, so game, import and merge writes must then lock the players they use (`for share`) or repeat "player is in the game's group" in every statement. V2.1 checks it before writing, which is enough while players never move. Mapping wizard, game moves, duplicate-game finder, plus the admin tools (add member directly, merge group into group), which reuse the same mapping UI and write logic. **This finishes the scenario**, either by invite + move-in or by an admin merge.
 4. **V2.4 Claims per group.** One claim per group, claimant-only rename, "My stats" across groups.
 5. **V2.5 Head-to-head.**
@@ -205,6 +214,7 @@ Objectives scored, round timing, and map/seats all add data entry to the game fo
 - 2026-12-04: No real people's names in new docs, tests or UI copy. Use placeholders such as "Player A" or the existing test names (Ana, Ben, Marc, Jess). Names already committed stay as they are.
 - 2026-12-04: V2.1: until 0007, admins add players, games and imports only to groups they're in (see the V2.1 notes). Removing a claim moves from the roster owner to a group owner.
 - 2026-12-04: Admins can add a user to a group directly and merge one group into another, without invite links. Ships in V2.3.
+- 2026-12-04: V2.2: claiming requires group membership from V2.2 (not V2.4), because 0007 allows one claim per group.
 
 ## Appendix: how invites work
 1. A group owner opens the group page and clicks **Create invite link**. The API stores a random token with an expiry (7 days by default) and returns `https://…/join/<token>`.

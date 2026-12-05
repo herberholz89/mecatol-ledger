@@ -121,26 +121,32 @@ describe.skipIf(!TEST_DATABASE_URL)('roster management API', () => {
       expect((await call('POST', `/players/${pid('Cody')}/claim`)).status).toBe(401);
     });
 
-    it("lets anyone claim an unclaimed player in any group, once", async () => {
-      const res = await call('POST', `/players/${pid('Cody')}/claim`, { as: 'ben' });
+    it("is for members of the player's group and admins, once per group", async () => {
+      const outsider = await call('POST', `/players/${pid('Cody')}/claim`, { as: 'ben' });
+      expect(outsider.status).toBe(403);
+      expect(errorOf(outsider.body)).toBe("Join this player's group to claim them");
+      const res = await call('POST', `/players/${pid('Cody')}/claim`, { as: 'boss' });
       expect(res.status).toBe(200);
-      expect(res.body).toMatchObject({ id: pid('Cody'), userId: USERS.ben, claimedByName: 'Ben' });
-      expect((await call('POST', `/players/${pid('Cody')}/claim`, { as: 'ben' })).status).toBe(200);
+      expect(res.body).toMatchObject({ id: pid('Cody'), userId: USERS.boss, claimedByName: 'Boss' });
+      expect((await call('POST', `/players/${pid('Cody')}/claim`, { as: 'boss' })).status).toBe(200);
     });
 
-    it('refuses a player someone else claimed, and a second player for the same account', async () => {
+    it('refuses a player someone else claimed, and a second player in the same group', async () => {
       const taken = await call('POST', `/players/${pid('Cody')}/claim`, { as: 'ana' });
       expect(taken.status).toBe(409);
-      expect(errorOf(taken.body)).toBe('Cody is already claimed by Ben');
-      const second = await call('POST', `/players/${pid('Eric')}/claim`, { as: 'ben' });
+      expect(errorOf(taken.body)).toBe('Cody is already claimed by Boss');
+      const second = await call('POST', `/players/${pid('Eric')}/claim`, { as: 'boss' });
       expect(second.status).toBe(409);
-      expect(errorOf(second.body)).toContain("You've already claimed Cody");
-      expect((await call('POST', '/players/999999/claim', { as: 'ben' })).status).toBe(404);
+      expect(errorOf(second.body)).toContain("You've already claimed Cody in this group");
+      expect((await call('POST', '/players/999999/claim', { as: 'boss' })).status).toBe(404);
     });
 
-    it("finds an account's claimed player", async () => {
-      const res = await call('GET', `/players?claimedBy=${USERS.ben}`);
-      expect(rosterPlayerSchema.array().parse(res.body).map((x) => x.id)).toEqual([pid('Cody')]);
+    it('allows one claim in each group', async () => {
+      const own = await addPlayer('boss', 'Boss');
+      expect((await call('POST', `/players/${own}/claim`, { as: 'boss' })).status).toBe(200);
+      const res = await call('GET', `/players?claimedBy=${USERS.boss}`);
+      expect(rosterPlayerSchema.array().parse(res.body).map((x) => x.id)).toEqual([own, pid('Cody')]);
+      expect((await call('DELETE', `/players/${own}`, { as: 'boss' })).status).toBe(204);
     });
 
     it('lets the claimant, group owner or an admin remove a claim, and nobody else', async () => {
@@ -172,11 +178,11 @@ describe.skipIf(!TEST_DATABASE_URL)('roster management API', () => {
 
     it('refuses when both players are claimed', async () => {
       await call('POST', `/players/${pid('Marc')}/claim`, { as: 'ana' });
-      await call('POST', `/players/${pid('Marcus')}/claim`, { as: 'ben' });
+      await call('POST', `/players/${pid('Marcus')}/claim`, { as: 'boss' });
       const res = await merge(pid('Marc'), pid('Marcus'), 'ana');
       expect(res.status).toBe(409);
       expect(errorOf(res.body)).toContain('Both players are claimed');
-      await call('DELETE', `/players/${pid('Marcus')}/claim`, { as: 'ben' });
+      await call('DELETE', `/players/${pid('Marcus')}/claim`, { as: 'boss' });
     });
 
     it("moves the seats and the claim, and deletes the merged player", async () => {

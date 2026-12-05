@@ -117,16 +117,19 @@ export const players = pgTable(
     createdBy: uuid('created_by')
       .notNull()
       .references(() => appUsers.id),
-    /** Nullable until 0007: the app always sets it, but the code before 0006 didn't. */
-    groupId: integer('group_id').references(() => groups.id),
+    groupId: integer('group_id')
+      .notNull()
+      .references(() => groups.id),
     userId: uuid('user_id').references(() => appUsers.id),
     archived: boolean('archived').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [
-    // "Eric" and "eric" can't both be in one roster. 0007 moves both unique indexes to group_id.
-    uniqueIndex('players_roster_name_unique').on(t.createdBy, sql`lower(${t.name})`),
-    uniqueIndex('one_player_per_user').on(t.userId).where(sql`${t.userId} is not null`),
+    // "Eric" and "eric" can't both be in one group. The names predate groups (0007 moved both
+    // indexes from created_by / user_id to group_id); code matches unique violations by them.
+    uniqueIndex('players_roster_name_unique').on(t.groupId, sql`lower(${t.name})`),
+    // One claimed player per account per group.
+    uniqueIndex('one_player_per_user').on(t.groupId, t.userId).where(sql`${t.userId} is not null`),
     index('players_group_idx').on(t.groupId),
     check('players_name_check', sql`${t.name} = btrim(${t.name}) and char_length(${t.name}) between 1 and 40`),
   ],
@@ -161,8 +164,10 @@ export const games = pgTable(
     createdBy: uuid('created_by')
       .notNull()
       .references(() => appUsers.id),
-    /** Nullable until 0007, like players.group_id. Every seat's player is in the same group as its game. */
-    groupId: integer('group_id').references(() => groups.id),
+    /** Every seat's player is in the same group as its game. */
+    groupId: integer('group_id')
+      .notNull()
+      .references(() => groups.id),
     /** Who last edited the game; null if nobody has since 0006. */
     updatedBy: uuid('updated_by').references(() => appUsers.id),
     /** Set for imported games; undoing the import deletes them. */

@@ -21,7 +21,7 @@ function readStored(): number | null {
   }
 }
 
-function selectGroup(id: number) {
+export function selectGroup(id: number) {
   selectedId = id;
   try {
     localStorage.setItem(STORAGE_KEY, String(id));

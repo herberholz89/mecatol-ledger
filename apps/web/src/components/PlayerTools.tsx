@@ -1,4 +1,4 @@
-import { canManagePlayer, canUnclaimPlayer, type RosterPlayer } from '@mecatol/shared';
+import { canClaimPlayer, canManagePlayer, canUnclaimPlayer, type RosterPlayer } from '@mecatol/shared';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
@@ -51,7 +51,7 @@ export function ClaimControl({ player }: { player: RosterPlayer }) {
             {mine ? 'This is you.' : `Claimed by ${player.claimedByName ?? 'an account without a display name'}.`}
           </span>
         )}
-        {user && player.userId === null && (
+        {player.userId === null && canClaimPlayer(user, roleIn(player.groupId)) && (
           <button type="button" className={smallButton} disabled={claim.isPending} onClick={() => claim.mutate()}>
             {claim.isPending ? 'Claiming…' : 'This is me'}
           </button>
@@ -227,19 +227,23 @@ function DeleteButton({ player }: { player: RosterPlayer }) {
   );
 }
 
-/** The selected group's players and the signed-in user's claimed player, for the account page. */
+/** The selected group's players and the signed-in user's claimed players (one per group), for the account page. */
 export function MyRoster({ userId }: { userId: string }) {
-  const { groups, selected, roleIn, error: groupsError } = useGroups();
+  const { groups, selected, error: groupsError } = useGroups();
   const roster = usePlayerList(selected ? { groupId: selected.id } : {}, !!selected);
-  const claimed = usePlayerList({ claimedBy: userId }).data?.[0];
+  const claimed = usePlayerList({ claimedBy: userId }).data ?? [];
   return (
     <section className="space-y-3 border-t border-slate-200 pt-6 dark:border-slate-800">
-      <h2 className="text-lg font-medium">My player</h2>
-      {claimed ? (
-        <p className="text-sm">
-          You&apos;re <Link to={`/players/${claimed.id}`} className="text-indigo-600 hover:underline dark:text-indigo-400">{claimed.name}</Link>
-          {(groups.length > 1 || !roleIn(claimed.groupId)) && claimed.groupName && ` in ${claimed.groupName}`}.
-        </p>
+      <h2 className="text-lg font-medium">{claimed.length > 1 ? 'My players' : 'My player'}</h2>
+      {claimed.length > 0 ? (
+        <ul className="space-y-1 text-sm">
+          {claimed.map((p) => (
+            <li key={p.id}>
+              You&apos;re <Link to={`/players/${p.id}`} className="text-indigo-600 hover:underline dark:text-indigo-400">{p.name}</Link>
+              {(groups.length > 1 || claimed.length > 1) && p.groupName && ` in ${p.groupName}`}.
+            </li>
+          ))}
+        </ul>
       ) : (
         <p className="text-sm text-slate-500">Not linked yet. Open your player&apos;s page and press &ldquo;This is me&rdquo;.</p>
       )}

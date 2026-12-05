@@ -9,8 +9,10 @@ import { AdminPage } from './pages/AdminPage.js';
 import { GameDetailPage } from './pages/GameDetailPage.js';
 import { GameFormPage } from './pages/GameFormPage.js';
 import { GamesPage } from './pages/GamesPage.js';
+import { GroupPage } from './pages/GroupPage.js';
 import { HomePage } from './pages/HomePage.js';
 import { ImportPage } from './pages/import/ImportPage.js';
+import { JoinPage } from './pages/JoinPage.js';
 import { NotFoundPage } from './pages/NotFoundPage.js';
 import { SignInPage } from './pages/SignInPage.js';
 import { FactionDetailPage } from './pages/stats/FactionDetailPage.js';
@@ -36,6 +38,8 @@ const router = createBrowserRouter([
       { path: 'players', element: <PlayersPage /> },
       { path: 'players/:id', element: <PlayerDetailPage /> },
       { path: 'import', element: <ImportPage /> },
+      { path: 'groups/:id', element: <GroupPage /> },
+      { path: 'join/:token', element: <JoinPage /> },
       { path: 'signin', element: <SignInPage /> },
       { path: 'account', element: <AccountPage /> },
       { path: 'admin', element: <AdminPage /> },

@@ -1,6 +1,6 @@
 import type { RosterPlayer } from '@mecatol/shared';
 import { HttpError } from '../http-error.js';
-import { getGroupRole, notInGroup } from './groups.js';
+import { checkCanAddTo } from './groups.js';
 import { isUniqueViolation, rows, type Db, type Queryable } from './sql.js';
 
 interface PlayerRow {
@@ -70,12 +70,13 @@ const duplicateName = (name: string, existing?: RosterPlayer) =>
   new HttpError(409, `${name} is already in this group`, existing ? { player: existing } : {});
 
 /**
- * Adds a player to a group `createdBy` is in. 409 (with the existing player) if the name is taken,
+ * Adds a player to a group `user` is in (admins: any group). 409 (with the existing player) if the name is taken,
  * ignoring case. `on conflict` names no columns so it works before and after 0007 moves the unique
  * index from created_by to group_id.
  */
-export async function createPlayer(db: Queryable, createdBy: string, groupId: number, name: string): Promise<RosterPlayer> {
-  if (!(await getGroupRole(db, groupId, createdBy))) throw notInGroup();
+export async function createPlayer(db: Queryable, user: { id: string; role: string }, groupId: number, name: string): Promise<RosterPlayer> {
+  await checkCanAddTo(db, groupId, user);
+  const createdBy = user.id;
   const [row] = await rows<PlayerRow>(
     db,
     `with p as (
@@ -121,7 +122,7 @@ export async function updatePlayer(
 
 /**
  * Links `player` to `userId` ("This is me"). Idempotent for the same account. 409 if another
- * account claimed it first, or if this account already claimed a different player.
+ * account claimed it first, or if this account already claimed a different player in its group.
  */
 export async function claimPlayer(db: Queryable, player: RosterPlayer, userId: string): Promise<RosterPlayer> {
   if (player.userId === userId) return player;
@@ -138,8 +139,8 @@ export async function claimPlayer(db: Queryable, player: RosterPlayer, userId: s
     return toPlayer(row);
   } catch (err) {
     if (!isUniqueViolation(err, 'one_player_per_user')) throw err;
-    const [claimed] = await listPlayers(db, { claimedBy: userId });
-    throw new HttpError(409, `You've already claimed ${claimed?.name ?? 'another player'}. Remove that claim first.`, {
+    const [claimed] = await listPlayers(db, { claimedBy: userId, groupId: player.groupId ?? undefined });
+    throw new HttpError(409, `You've already claimed ${claimed?.name ?? 'another player'} in this group. Remove that claim first.`, {
       ...(claimed ? { player: claimed } : {}),
     });
   }
