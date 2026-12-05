@@ -4,6 +4,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router';
 import { claimPlayer, deletePlayer, mergePlayer, unclaimPlayer, updatePlayer } from '../api.js';
 import { queryKeys, usePlayerList, usePlayers } from '../queries.js';
+import { useGroups } from '../useGroups.js';
 import { useMe } from '../useMe.js';
 import { FormError, inputClass } from './form.js';
 
@@ -32,6 +33,7 @@ function useRefresh() {
 /** Who claimed the player, with "This is me" / remove-claim buttons for those allowed. */
 export function ClaimControl({ player }: { player: RosterPlayer }) {
   const me = useMe();
+  const { roleIn } = useGroups();
   const refresh = useRefresh();
   const claim = useMutation({ mutationFn: () => claimPlayer(player.id), onSuccess: () => refresh() });
   const unclaim = useMutation({ mutationFn: () => unclaimPlayer(player.id), onSuccess: () => refresh() });
@@ -54,7 +56,7 @@ export function ClaimControl({ player }: { player: RosterPlayer }) {
             {claim.isPending ? 'Claiming…' : 'This is me'}
           </button>
         )}
-        {canUnclaimPlayer(user, player) && (
+        {canUnclaimPlayer(user, roleIn(player.groupId), player) && (
           <button
             type="button"
             className={smallButton}
@@ -73,21 +75,24 @@ export function ClaimControl({ player }: { player: RosterPlayer }) {
   );
 }
 
-/** Rename, archive, merge and delete, for the roster owner or an admin. Renders nothing for anyone else. */
+/** Rename, archive, merge and delete, for members of the player's group or an admin. Renders nothing for anyone else. */
 export function ManagePlayer({ player }: { player: RosterPlayer }) {
   const me = useMe();
-  if (!canManagePlayer(me.data, player.createdBy)) return null;
+  const { roleIn } = useGroups();
+  const role = roleIn(player.groupId);
+  if (!canManagePlayer(me.data, role)) return null;
   return (
     <section className="space-y-6 rounded-lg border border-slate-200 p-4 dark:border-slate-800">
       <div>
         <h2 className="font-medium">Manage player</h2>
         <p className="text-sm text-slate-500">
-          {me.data?.id === player.createdBy ? 'In your roster.' : `In ${player.ownerName ?? 'an unnamed user'}'s roster (you're an admin).`}
+          In {player.groupName ?? 'no group'}
+          {!role && " (you're an admin)"}.
         </p>
       </div>
       <RenameForm key={player.name} player={player} />
       <ArchiveToggle player={player} />
-      <MergeForm player={player} />
+      {player.groupId !== null && <MergeForm player={player} groupId={player.groupId} />}
       <DeleteButton player={player} />
     </section>
   );
@@ -138,10 +143,10 @@ function ArchiveToggle({ player }: { player: RosterPlayer }) {
   );
 }
 
-function MergeForm({ player }: { player: RosterPlayer }) {
+function MergeForm({ player, groupId }: { player: RosterPlayer; groupId: number }) {
   const navigate = useNavigate();
   const refresh = useRefresh();
-  const roster = usePlayers(player.createdBy);
+  const roster = usePlayers(groupId);
   const [intoId, setIntoId] = useState('');
   const others = (roster.data ?? []).filter((p) => p.id !== player.id);
   const into = others.find((p) => p.id === Number(intoId));
@@ -222,9 +227,10 @@ function DeleteButton({ player }: { player: RosterPlayer }) {
   );
 }
 
-/** The signed-in user's roster and claimed player, for the account page. */
+/** The selected group's players and the signed-in user's claimed player, for the account page. */
 export function MyRoster({ userId }: { userId: string }) {
-  const roster = usePlayers(userId);
+  const { groups, selected, roleIn, error: groupsError } = useGroups();
+  const roster = usePlayerList(selected ? { groupId: selected.id } : {}, !!selected);
   const claimed = usePlayerList({ claimedBy: userId }).data?.[0];
   return (
     <section className="space-y-3 border-t border-slate-200 pt-6 dark:border-slate-800">
@@ -232,14 +238,14 @@ export function MyRoster({ userId }: { userId: string }) {
       {claimed ? (
         <p className="text-sm">
           You&apos;re <Link to={`/players/${claimed.id}`} className="text-indigo-600 hover:underline dark:text-indigo-400">{claimed.name}</Link>
-          {claimed.createdBy !== userId && ` in ${claimed.ownerName ?? 'an unnamed user'}'s roster`}.
+          {(groups.length > 1 || !roleIn(claimed.groupId)) && claimed.groupName && ` in ${claimed.groupName}`}.
         </p>
       ) : (
         <p className="text-sm text-slate-500">Not linked yet. Open your player&apos;s page and press &ldquo;This is me&rdquo;.</p>
       )}
-      <h2 className="pt-3 text-lg font-medium">My roster</h2>
-      <FormError message={roster.error?.message ?? null} />
-      {roster.isPending && <p className="text-sm text-slate-500">Loading…</p>}
+      <h2 className="pt-3 text-lg font-medium">{groups.length > 1 && selected ? `Players in ${selected.name}` : 'My roster'}</h2>
+      <FormError message={groupsError?.message ?? roster.error?.message ?? null} />
+      {roster.isPending && !groupsError && <p className="text-sm text-slate-500">Loading…</p>}
       {roster.data?.length === 0 && <p className="text-sm text-slate-500">No players yet. Players are added when you log or import a game.</p>}
       {roster.data && roster.data.length > 0 && (
         <ul className="divide-y divide-slate-200 text-sm dark:divide-slate-800">

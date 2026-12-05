@@ -11,13 +11,13 @@ import { queryKeys } from '../../queries.js';
 export function PlayerDetailPage() {
   const id = Number(useParams().id);
   const state = useStatsFilter();
-  const { filter, search, ready } = state;
+  const { filter, query, search, ready } = state;
   const detail = useQuery({
-    queryKey: queryKeys.stats('player', id, filter),
-    queryFn: () => fetchPlayerStatsDetail(id, filter),
+    queryKey: queryKeys.stats('player', id, query),
+    queryFn: () => fetchPlayerStatsDetail(id, query),
     enabled: ready && Number.isInteger(id),
   });
-  // Claim and roster details; the stats response carries only the basics.
+  // Claim and game count; the stats response carries only the basics.
   const rosterPlayer = useQuery({ queryKey: queryKeys.player(id), queryFn: () => fetchPlayer(id), enabled: Number.isInteger(id) });
 
   if (detail.isError) return <FormError message={detail.error.message} />;
@@ -32,7 +32,7 @@ export function PlayerDetailPage() {
         </Link>
         <h1 className="text-2xl font-semibold">{player.name}</h1>
         <p className="text-sm text-slate-500">
-          In {player.ownerName ?? 'an unnamed user'}'s roster
+          Group: {player.groupName ?? 'none'}
           {player.archived && ' · archived'}
         </p>
         {rosterPlayer.data && (

@@ -38,7 +38,7 @@ export const adminUserSchema = z.object({
   createdAt: z.string(),
   /** Games this user logged. */
   games: z.number().int(),
-  /** Players in this user's roster. */
+  /** Players this user added. */
   players: z.number().int(),
   /** Listed in ADMIN_EMAILS: promoted on every sign-in, so their role can't be changed here. */
   adminByEmail: z.boolean(),

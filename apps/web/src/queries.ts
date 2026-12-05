@@ -14,6 +14,9 @@ export const queryKeys = {
   stats: (kind: string, ...args: unknown[]) => ['games', 'stats', kind, ...args] as const,
   game: (id: number) => ['game', id] as const,
   users: ['users'] as const,
+  groups: ['groups'] as const,
+  /** Per user, so signing in as someone else doesn't show the last person's groups. */
+  myGroups: (userId: string) => ['groups', 'mine', userId] as const,
 };
 
 /** Factions change only through admin action, so they're cached for the session. */
@@ -21,9 +24,9 @@ export function useFactions() {
   return useQuery({ queryKey: queryKeys.factions, queryFn: fetchFactions, staleTime: Infinity });
 }
 
-/** All players, or one roster by owner id. */
-export function usePlayers(createdBy?: string) {
-  return usePlayerList(createdBy ? { createdBy } : {});
+/** All players, or one group's. */
+export function usePlayers(groupId?: number) {
+  return usePlayerList(groupId === undefined ? {} : { groupId });
 }
 
 export function usePlayerList(filter: PlayersFilter, enabled = true) {

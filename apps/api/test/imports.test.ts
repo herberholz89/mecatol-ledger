@@ -1,4 +1,4 @@
-import { createdImportSchema, IMPORT_CHUNK_GAMES, importBatchSummarySchema, type ImportBatchDraft, type ImportGameDraft } from '@mecatol/shared';
+import { createdImportSchema, IMPORT_CHUNK_GAMES, importBatchSummarySchema, myGroupSchema, type ImportBatchDraft, type ImportGameDraft } from '@mecatol/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app.js';
 import { closeTestPool, must, resetDatabase, TEST_DATABASE_URL, testPool } from './test-db.js';
@@ -53,6 +53,14 @@ async function call(method: string, path: string, opts: { as?: Who; body?: unkno
 
 const issuePaths = (body: unknown) => ((body as { issues?: { path: (string | number)[] }[] }).issues ?? []).map((i) => i.path.join('.'));
 
+/** Each user's personal group, created by the first `GET /groups`. */
+const groupOf = {} as Record<Who, number>;
+async function loadGroups(...users: Who[]) {
+  for (const who of users) {
+    groupOf[who] = must(myGroupSchema.array().parse((await call('GET', '/groups?mine=true', { as: who })).body)[0]).id;
+  }
+}
+
 describe.skipIf(!TEST_DATABASE_URL)('imports API', () => {
   const f: Record<string, number> = {};
   const fid = (name: string) => must(f[name], name);
@@ -63,9 +71,9 @@ describe.skipIf(!TEST_DATABASE_URL)('imports API', () => {
     await resetDatabase();
     const { rows } = await testPool().query<{ id: number; name: string }>('select id, name from factions');
     for (const r of rows) f[r.name] = r.id;
-    for (const who of ['ana', 'ben', 'boss'] as const) await call('GET', '/me', { as: who });
-    anaEric = (must((await call('POST', '/players', { as: 'ana', body: { name: 'Eric' } })).body) as { id: number }).id;
-    benEric = (must((await call('POST', '/players', { as: 'ben', body: { name: 'Eric' } })).body) as { id: number }).id;
+    await loadGroups('ana', 'ben', 'boss');
+    anaEric = (must((await call('POST', '/players', { as: 'ana', body: { groupId: groupOf.ana, name: 'Eric' } })).body) as { id: number }).id;
+    benEric = (must((await call('POST', '/players', { as: 'ben', body: { groupId: groupOf.ben, name: 'Eric' } })).body) as { id: number }).id;
   });
 
   afterAll(closeTestPool);
@@ -82,7 +90,7 @@ describe.skipIf(!TEST_DATABASE_URL)('imports API', () => {
     winner: 0,
     ...over,
   });
-  const batch = (games: ImportGameDraft[], sourceName = 'Twilight Imperium data.xlsx'): ImportBatchDraft => ({ sourceName, games });
+  const batch = (games: ImportGameDraft[], sourceName = 'Twilight Imperium data.xlsx'): ImportBatchDraft => ({ groupId: groupOf.ana, sourceName, games });
 
   const gameIdsOf = async (batchId: number) =>
     (await testPool().query<{ id: number }>('select id from games where import_batch_id = $1 order by id', [batchId])).rows.map((r) => r.id);
@@ -94,7 +102,7 @@ describe.skipIf(!TEST_DATABASE_URL)('imports API', () => {
     expect((await call('GET', '/imports')).status).toBe(401);
   });
 
-  it('imports games in order, creating new roster players once (ignoring case)', async () => {
+  it('imports games in order, creating new players once (ignoring case)', async () => {
     const games = [
       game({ playedOn: '2026-05-21', notes: 'Total Annihilation' }),
       game({
@@ -122,7 +130,7 @@ describe.skipIf(!TEST_DATABASE_URL)('imports API', () => {
     expect(d2).toMatchObject({ playedOn: null, playerCount: 3, pointSpread: 1, winner: { player: { name: 'codey' }, points: 11 } });
   });
 
-  it('reuses existing roster players for new names', async () => {
+  it("reuses the group's existing players for new names", async () => {
     const res = await call('POST', '/imports', { as: 'ana', body: batch([game({ seats: [
       { player: { name: 'ERIC' }, factionId: fid('Winnu'), points: 10 },
       { player: { name: 'Marcus' }, factionId: fid('Arborec'), points: 2 },
@@ -195,7 +203,7 @@ describe.skipIf(!TEST_DATABASE_URL)('imports API', () => {
     const first = createdImportSchema.parse((await call('POST', '/imports', { as: 'ana', body: batch([zed(1), zed(2)], 'chunked.xlsx') })).body);
     expect(first).toMatchObject({ games: 2, newPlayers: 1 });
 
-    const res = await call('POST', `/imports/${first.id}/games`, { as: 'ana', body: { games: [zed(3), zed(4), zed(5)] } });
+    const res = await call('POST', `/imports/${first.id}/games`, { as: 'ana', body: { groupId: groupOf.ana, games: [zed(3), zed(4), zed(5)] } });
     expect(res.status).toBe(200);
     expect(createdImportSchema.parse(res.body)).toMatchObject({ id: first.id, sourceName: 'chunked.xlsx', games: 5, newPlayers: 0 });
 
@@ -214,9 +222,9 @@ describe.skipIf(!TEST_DATABASE_URL)('imports API', () => {
         { player: { name: 'Newcomer' }, factionId: fid('Winnu'), points: 10 },
         { player: { name: 'Zed' }, factionId: fid('Arborec'), points: 1 },
       ] });
-      expect((await call('POST', `/imports/${first.id}/games`, { as: who, body: { games: [other] } })).status).toBe(404);
+      expect((await call('POST', `/imports/${first.id}/games`, { as: who, body: { groupId: groupOf[who], games: [other] } })).status).toBe(404);
     }
-    expect((await call('POST', '/imports/999999/games', { as: 'ana', body: { games: [zed(6)] } })).status).toBe(404);
+    expect((await call('POST', '/imports/999999/games', { as: 'ana', body: { groupId: groupOf.ana, games: [zed(6)] } })).status).toBe(404);
     expect((await testPool().query('select count(*)::int as n from games')).rows[0]).toEqual(before);
     expect((await testPool().query("select 1 from players where name = 'Newcomer'")).rows).toHaveLength(0);
   });
@@ -225,7 +233,7 @@ describe.skipIf(!TEST_DATABASE_URL)('imports API', () => {
     const tooMany = Array.from({ length: IMPORT_CHUNK_GAMES + 1 }, () => game());
     const res = await call('POST', '/imports', { as: 'ana', body: batch(tooMany) });
     expect([res.status, issuePaths(res.body)]).toEqual([400, ['games']]);
-    expect((await call('POST', '/imports/1/games', { as: 'ana', body: { games: tooMany } })).status).toBe(400);
+    expect((await call('POST', '/imports/1/games', { as: 'ana', body: { groupId: groupOf.ana, games: tooMany } })).status).toBe(400);
   });
 });
 

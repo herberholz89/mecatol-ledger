@@ -7,6 +7,7 @@ import { RecentGames } from '../components/GamesTable.js';
 import { formatDiff, formatNumber, formatRate, StatsFilters, StatTile, useStatsFilter } from '../components/stats.js';
 import { playerLabels } from '../format.js';
 import { queryKeys } from '../queries.js';
+import { useGroups, useScopedFilter } from '../useGroups.js';
 import { useMe } from '../useMe.js';
 
 /** Fewer games than this and a win rate is mostly noise, so it isn't ranked. */
@@ -65,16 +66,17 @@ function TopList({ title, rows, allLink, error }: { title: string; rows: Ranked[
 export function HomePage() {
   const me = useMe();
   const state = useStatsFilter();
-  const { filter, search, ready } = state;
-  // Top players are your roster when signed in.
-  const playerFilter = { ...filter, mine: me.data ? true : undefined };
+  const { filter, query, search, ready } = state;
+  const { groups, selected } = useGroups();
+  // Top players are your group's when signed in.
+  const playerFilter = useScopedFilter({ ...filter, mine: me.data ? true : undefined });
 
-  const overview = useQuery({ queryKey: queryKeys.stats('overview', filter), queryFn: () => fetchStatsOverview(filter), enabled: ready });
-  const factions = useQuery({ queryKey: queryKeys.stats('factions', filter), queryFn: () => fetchFactionStats(filter), enabled: ready });
+  const overview = useQuery({ queryKey: queryKeys.stats('overview', query), queryFn: () => fetchStatsOverview(query), enabled: ready });
+  const factions = useQuery({ queryKey: queryKeys.stats('factions', query), queryFn: () => fetchFactionStats(query), enabled: ready });
   const players = useQuery({
-    queryKey: queryKeys.stats('players', playerFilter),
-    queryFn: () => fetchPlayerStats(playerFilter),
-    enabled: ready,
+    queryKey: queryKeys.stats('players', playerFilter.query),
+    queryFn: () => fetchPlayerStats(playerFilter.query),
+    enabled: ready && playerFilter.ready,
   });
 
   const labels = playerLabels((players.data ?? []).map((r) => r.player));
@@ -111,7 +113,7 @@ export function HomePage() {
       <div className="grid gap-4 md:grid-cols-2">
         <TopList title="Top factions" rows={topFactions} allLink={`/factions${search}`} error={factions.error} />
         <TopList
-          title={me.data ? 'Top players in your games' : 'Top players'}
+          title={!me.data ? 'Top players' : groups.length > 1 && selected ? `Top players in ${selected.name}` : 'Top players in your games'}
           rows={topPlayers}
           allLink={`/players${search}`}
           error={players.error}

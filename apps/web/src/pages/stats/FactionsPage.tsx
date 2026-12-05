@@ -10,10 +10,10 @@ const isExpansion = (v: string | null): v is Expansion => (EXPANSIONS as readonl
 
 export function FactionsPage() {
   const state = useStatsFilter();
-  const { filter, params, set, search, ready } = state;
+  const { query, params, set, search, ready } = state;
   const expansionParam = params.get('expansion');
   const expansion = isExpansion(expansionParam) ? expansionParam : undefined;
-  const stats = useQuery({ queryKey: queryKeys.stats('factions', filter), queryFn: () => fetchFactionStats(filter), enabled: ready });
+  const stats = useQuery({ queryKey: queryKeys.stats('factions', query), queryFn: () => fetchFactionStats(query), enabled: ready });
 
   const rows = (stats.data ?? []).filter((r) => !expansion || r.faction.expansion === expansion);
   const played = rows.filter((r) => r.games > 0);

@@ -1,10 +1,11 @@
-import { canEditGame } from '@mecatol/shared';
+import { canDeleteGame, canEditGame } from '@mecatol/shared';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useParams } from 'react-router';
 import { deleteGame, fetchGame } from '../api.js';
 import { FormError } from '../components/form.js';
 import { formatDate } from '../format.js';
 import { queryKeys } from '../queries.js';
+import { useGroups } from '../useGroups.js';
 import { useMe } from '../useMe.js';
 
 export function GameDetailPage() {
@@ -12,6 +13,7 @@ export function GameDetailPage() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const me = useMe();
+  const { roleIn } = useGroups();
   const game = useQuery({ queryKey: queryKeys.game(id), queryFn: () => fetchGame(id), enabled: Number.isInteger(id) });
   const remove = useMutation({
     mutationFn: () => deleteGame(id),
@@ -25,6 +27,8 @@ export function GameDetailPage() {
   if (game.isError) return <FormError message={game.error.message} />;
   if (!game.data) return <p>Loading…</p>;
   const g = game.data;
+  const role = roleIn(g.group?.id);
+  const canEdit = canEditGame(me.data, role);
 
   return (
     <section className="max-w-2xl space-y-6">
@@ -34,21 +38,23 @@ export function GameDetailPage() {
         </Link>
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h1 className="text-2xl font-semibold">{formatDate(g.playedOn)}</h1>
-          {canEditGame(me.data, g.createdBy.id) && (
+          {canEdit && (
             <div className="flex gap-3 text-sm">
               <Link to={`/games/${g.id}/edit`} className="text-indigo-600 hover:underline dark:text-indigo-400">
                 Edit
               </Link>
-              <button
-                type="button"
-                className="text-red-600 hover:underline disabled:opacity-60"
-                disabled={remove.isPending}
-                onClick={() => {
-                  if (window.confirm('Delete this game? This cannot be undone.')) remove.mutate();
-                }}
-              >
-                {remove.isPending ? 'Deleting…' : 'Delete'}
-              </button>
+              {canDeleteGame(me.data, role, g.createdBy.id) && (
+                <button
+                  type="button"
+                  className="text-red-600 hover:underline disabled:opacity-60"
+                  disabled={remove.isPending}
+                  onClick={() => {
+                    if (window.confirm('Delete this game? This cannot be undone.')) remove.mutate();
+                  }}
+                >
+                  {remove.isPending ? 'Deleting…' : 'Delete'}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -90,7 +96,11 @@ export function GameDetailPage() {
           <p className="whitespace-pre-wrap text-sm">{g.notes}</p>
         </div>
       )}
-      <p className="text-xs text-slate-500">Logged by {g.createdBy.displayName ?? 'someone without a display name'}.</p>
+      <p className="text-xs text-slate-500">
+        Logged by {g.createdBy.displayName ?? 'someone without a display name'}
+        {g.group && ` in ${g.group.name}`}.
+        {g.updatedBy && ` Last edited by ${g.updatedBy.displayName ?? 'someone without a display name'}.`}
+      </p>
     </section>
   );
 }

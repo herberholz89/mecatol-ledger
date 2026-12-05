@@ -1,7 +1,7 @@
-import { adminUserSchema, factionAliasSchema, factionSchema } from '@mecatol/shared';
+import { adminUserSchema, factionAliasSchema, factionSchema, myGroupSchema } from '@mecatol/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app.js';
-import { closeTestPool, resetDatabase, TEST_DATABASE_URL } from './test-db.js';
+import { closeTestPool, must, resetDatabase, TEST_DATABASE_URL } from './test-db.js';
 
 // Admin: factions, aliases, users & roles. Real routes and SQL; Neon Auth is faked as in games.test.ts.
 
@@ -107,7 +107,8 @@ describe.skipIf(!TEST_DATABASE_URL)('admin API', () => {
     it('lists users with counts for admins only', async () => {
       expect((await call('GET', '/users')).status).toBe(401);
       expect((await call('GET', '/users', { as: 'ana' })).status).toBe(403);
-      await call('POST', '/players', { as: 'ana', body: { name: 'Cody' } });
+      const [group] = myGroupSchema.array().parse((await call('GET', '/groups?mine=true', { as: 'ana' })).body);
+      await call('POST', '/players', { as: 'ana', body: { groupId: must(group).id, name: 'Cody' } });
       const users = adminUserSchema.array().parse((await call('GET', '/users', { as: 'boss' })).body);
       expect(users.map((u) => [u.email, u.role, u.adminByEmail, u.players])).toEqual([
         ['boss@example.com', 'admin', true, 0],

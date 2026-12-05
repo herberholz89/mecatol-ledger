@@ -1,6 +1,7 @@
 import {
   playerRefKey,
   type CreatedImport,
+  type GroupRole,
   type ImportBatchInput,
   type ImportBatchSummary,
   type ImportChunkInput,
@@ -8,6 +9,7 @@ import {
 } from '@mecatol/shared';
 import type { AppUser } from './schema.js';
 import { forbidden, HttpError, notFound } from '../http-error.js';
+import { notInGroup } from './groups.js';
 import { iso, isUniqueViolation, rows, type Queryable } from './sql.js';
 
 interface BatchRow {
@@ -45,10 +47,15 @@ const seatIssue = (game: number, seat: number, field: string, message: string) =
 
 /**
  * Checks the games against the database and resolves new player names that already exist in the
- * roster (ignoring case) to those players. Returns the names that still need creating. A later
+ * group (ignoring case) to those players. 403 unless the user is in the group. Returns the names that still need creating. A later
  * chunk's names that an earlier chunk created resolve to those players here.
  */
-async function resolveRefs(db: Queryable, userId: string, games: ImportGame[]): Promise<{ newNames: string[]; idByName: Map<string, number> }> {
+async function resolveRefs(
+  db: Queryable,
+  userId: string,
+  groupId: number,
+  games: ImportGame[],
+): Promise<{ newNames: string[]; idByName: Map<string, number> }> {
   const playerIds = new Set<number>();
   const names = new Map<string, string>(); // lower → as written (first spelling wins)
   const factionIds = new Set<number>();
@@ -60,16 +67,18 @@ async function resolveRefs(db: Queryable, userId: string, games: ImportGame[]): 
     }
   }
 
-  const [ctx] = await rows<{ players: number[]; named: { id: number; lname: string }[] | null; factions: number[] }>(
+  const [ctx] = await rows<{ role: GroupRole | null; players: number[]; named: { id: number; lname: string }[] | null; factions: number[] }>(
     db,
     `select
-       (select coalesce(array_agg(id), '{}') from players where created_by = $1 and id = any($2::int[])) as players,
+       (select role from group_members where group_id = $1 and user_id = $5) as role,
+       (select coalesce(array_agg(id), '{}') from players where group_id = $1 and id = any($2::int[])) as players,
        (select json_agg(json_build_object('id', id, 'lname', lower(name)))
-          from players where created_by = $1 and lower(name) = any($3::text[])) as named,
+          from players where group_id = $1 and lower(name) = any($3::text[])) as named,
        (select coalesce(array_agg(id), '{}') from factions where id = any($4::int[])) as factions`,
-    [userId, [...playerIds], [...names.keys()], [...factionIds]],
+    [groupId, [...playerIds], [...names.keys()], [...factionIds], userId],
   );
   if (!ctx) throw new Error('import context query returned no row');
+  if (!ctx.role) throw notInGroup();
   const roster = new Set(ctx.players);
   const knownFactions = new Set(ctx.factions);
   const idByName = new Map((ctx.named ?? []).map((p) => [p.lname, p.id]));
@@ -77,7 +86,7 @@ async function resolveRefs(db: Queryable, userId: string, games: ImportGame[]): 
   games.forEach((game, g) => {
     const seen = new Map<string, number>();
     game.seats.forEach((seat, s) => {
-      if ('id' in seat.player && !roster.has(seat.player.id)) throw seatIssue(g, s, 'player', "That player isn't in your roster");
+      if ('id' in seat.player && !roster.has(seat.player.id)) throw seatIssue(g, s, 'player', "That player isn't in this group");
       if (!knownFactions.has(seat.factionId)) throw seatIssue(g, s, 'factionId', 'Unknown faction');
       // A new name can turn out to be an existing player who's also in this game.
       const existing = 'name' in seat.player ? idByName.get(seat.player.name.toLowerCase()) : undefined;
@@ -96,15 +105,15 @@ async function resolveRefs(db: Queryable, userId: string, games: ImportGame[]): 
 type Target = { sourceName: string } | { batchId: number };
 
 /**
- * Writes any new roster players and the games and seats in one statement, so each request is all
+ * Writes any new players and the games and seats in one statement, so each request is all
  * or nothing without a transaction (data-modifying CTEs over Neon's HTTP driver). Game ids are
  * drawn from the sequence up front so seats can refer to them; they're drawn in order, so games
  * keep the order they were sent in. Returns null when adding to a batch that isn't the user's.
  *
  * Archived players and factions are allowed: imports are history.
  */
-async function insertGames(db: Queryable, user: AppUser, target: Target, games: ImportGame[]): Promise<CreatedImport | null> {
-  const { newNames, idByName } = await resolveRefs(db, user.id, games);
+async function insertGames(db: Queryable, user: AppUser, target: Target, groupId: number, games: ImportGame[]): Promise<CreatedImport | null> {
+  const { newNames, idByName } = await resolveRefs(db, user.id, groupId, games);
 
   const seatOrd: number[] = [];
   const seatPlayer: (number | null)[] = [];
@@ -137,15 +146,15 @@ async function insertGames(db: Queryable, user: AppUser, target: Target, games: 
       `with b as (
          ${batchCte}
        ), new_p as (
-         insert into players (name, created_by)
-         select n, $1 from unnest($3::text[]) as n where exists (select 1 from b)
+         insert into players (name, created_by, group_id)
+         select n, $1, $14::int from unnest($3::text[]) as n where exists (select 1 from b)
          returning id, lower(name) as lname
        ), ids as materialized (
          select ord::int, nextval(pg_get_serial_sequence('games', 'id'))::int as id
          from generate_series(1, cardinality($5::int[])) as ord where exists (select 1 from b) order by ord
        ), g as (
-         insert into games (id, played_on, vp_target, ended_early, notes, created_by, import_batch_id)
-         select ids.id, x.played_on, x.vp_target, x.ended_early, x.notes, $1, b.id
+         insert into games (id, played_on, vp_target, ended_early, notes, created_by, import_batch_id, group_id)
+         select ids.id, x.played_on, x.vp_target, x.ended_early, x.notes, $1, b.id, $14::int
          from b, unnest($4::date[], $5::int[], $6::boolean[], $7::text[]) with ordinality
                    as x(played_on, vp_target, ended_early, notes, ord)
          join ids on ids.ord = x.ord
@@ -177,11 +186,12 @@ async function insertGames(db: Queryable, user: AppUser, target: Target, games: 
         seatFaction,
         seatPoints,
         seatWinner,
+        groupId,
       ],
     );
     return row ? { ...toSummary(row), newPlayers: row.new_players } : null;
   } catch (err) {
-    // Someone added one of the new names to this roster between the check and the insert.
+    // Someone added one of the new names to the group between the check and the insert.
     if (isUniqueViolation(err, 'players_roster_name_unique')) {
       throw new HttpError(409, 'Your roster changed while importing. Reload the page and try again.');
     }
@@ -191,14 +201,14 @@ async function insertGames(db: Queryable, user: AppUser, target: Target, games: 
 
 /** Creates a batch with its first chunk of games. */
 export async function createImport(db: Queryable, user: AppUser, batch: ImportBatchInput): Promise<CreatedImport> {
-  const created = await insertGames(db, user, { sourceName: batch.sourceName }, batch.games);
+  const created = await insertGames(db, user, { sourceName: batch.sourceName }, batch.groupId, batch.games);
   if (!created) throw new Error('import insert returned no row');
   return created;
 }
 
 /** Adds the next chunk of games to a batch the user created. Admins can't add to others' imports. */
 export async function addImportGames(db: Queryable, batchId: number, user: AppUser, chunk: ImportChunkInput): Promise<CreatedImport> {
-  const updated = await insertGames(db, user, { batchId }, chunk.games);
+  const updated = await insertGames(db, user, { batchId }, chunk.groupId, chunk.games);
   if (!updated) throw notFound('Import');
   return updated;
 }

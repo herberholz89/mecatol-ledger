@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { groupIdSchema } from './groups.js';
 import { gameFieldsShape, gameRuleIssues, playerNameSchema, POINTS_MAX, seatsArraySchema } from './games.js';
 
 /** Most games one import can hold. The import page enforces it. */
@@ -12,7 +13,7 @@ export const SOURCE_NAME_MAX = 200;
 
 const id = (message: string) => z.number({ error: message }).int(message).positive(message);
 
-/** An existing player in the importer's roster, or a new one created by the import. */
+/** An existing player in the target group, or a new one created by the import. */
 export const importPlayerRefSchema = z.union([
   z.object({ id: id('Pick a player') }).strict(),
   z.object({ name: playerNameSchema }).strict(),
@@ -59,14 +60,15 @@ const importGamesArraySchema = z
  * all or nothing, and games are written in the order sent.
  */
 export const importBatchSchema = z.object({
+  groupId: groupIdSchema,
   sourceName: z.string().trim().min(1, 'Name the import').max(SOURCE_NAME_MAX),
   games: importGamesArraySchema,
 });
 export type ImportBatchInput = z.infer<typeof importBatchSchema>;
 export type ImportBatchDraft = z.input<typeof importBatchSchema>;
 
-/** Body of `POST /api/imports/:id/games`: the next chunk of games for a batch you created. */
-export const importChunkSchema = z.object({ games: importGamesArraySchema });
+/** Body of `POST /api/imports/:id/games`: the next chunk of games for a batch you created, for the same group. */
+export const importChunkSchema = z.object({ groupId: groupIdSchema, games: importGamesArraySchema });
 export type ImportChunkInput = z.infer<typeof importChunkSchema>;
 export type ImportChunkDraft = z.input<typeof importChunkSchema>;
 

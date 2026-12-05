@@ -1,4 +1,5 @@
 import { neon } from '@neondatabase/serverless';
+import { defaultGroupName } from './groups.js';
 import type { AppUser } from './schema.js';
 
 // These run on every signed-in request, so they're plain SQL over the HTTP driver rather than
@@ -19,8 +20,16 @@ on conflict (id) do update set
   role = case when $3::boolean then 'admin' else app_users.role end
 ${RETURNING}`;
 
-/** $1 id, $2 display name. */
-export const UPDATE_DISPLAY_NAME_SQL = `update app_users set display_name = $2 where id = $1 ${RETURNING}`;
+/**
+ * $1 id, $2 display name. The user's personal group follows along while it still has its default
+ * name: it's created on first sign-in, before they've picked a display name.
+ */
+export const UPDATE_DISPLAY_NAME_SQL = `
+with renamed as (
+  update groups g set name = ${defaultGroupName('$2::text')}
+  from app_users u where u.id = $1 and g.created_by = u.id and g.name = ${defaultGroupName('u.display_name')}
+)
+update app_users set display_name = $2 where id = $1 ${RETURNING}`;
 
 interface AppUserRow {
   id: string;

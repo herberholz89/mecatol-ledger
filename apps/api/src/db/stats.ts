@@ -40,7 +40,7 @@ const toStatLine = (r: StatRow): StatLine => ({
   avgPoints: r.avg_points,
 });
 
-/** Builds `$n` placeholders and the filter conditions on `sr`. `userId` is required when `query.mine` is set. */
+/** Builds `$n` placeholders and the filter conditions on `sr`. `userId` is required when `query.mine` or `query.me` is set. */
 class Params {
   readonly values: unknown[] = [];
   add(v: unknown): string {
@@ -53,16 +53,20 @@ class Params {
     if (query.playerCount !== undefined) where.push(`sr.player_count = ${this.add(query.playerCount)}`);
     if (query.from !== undefined) where.push(`sr.played_on >= ${this.add(query.from)}::date`);
     if (query.to !== undefined) where.push(`sr.played_on <= ${this.add(query.to)}::date`);
-    if (query.mine) {
-      if (!userId) throw new Error('mine needs a user id');
-      where.push(`sr.created_by = ${this.add(userId)}`);
+    if (query.groupId !== undefined) where.push(`sr.group_id = ${this.add(query.groupId)}`);
+    if (query.mine || query.me) {
+      if (!userId) throw new Error('mine and me need a user id');
+      const user = this.add(userId);
+      if (query.mine) where.push(`sr.group_id in (select group_id from group_members where user_id = ${user})`);
+      if (query.me) where.push(`sr.player_id in (select id from players where user_id = ${user})`);
     }
     return where.map((w) => ` and ${w}`).join('');
   }
 }
 
-/** Player columns, from `p` (players) and `u` (its roster owner). */
-const PLAYER_JSON = `json_build_object('id', p.id, 'name', p.name, 'archived', p.archived, 'createdBy', p.created_by, 'ownerName', u.display_name)`;
+/** Player columns, from `p` (players) and `pg` (its group). */
+const PLAYER_JSON = `json_build_object('id', p.id, 'name', p.name, 'archived', p.archived, 'createdBy', p.created_by,
+  'groupId', p.group_id, 'groupName', pg.name)`;
 const FACTION_JSON = `json_build_object('id', f.id, 'name', f.name, 'expansion', f.expansion, 'archived', f.archived)`;
 
 // Most games first, then win rate. Stable on name/id so equal rows don't shuffle between loads.
@@ -92,7 +96,7 @@ export async function playerStats(db: Queryable, query: StatsQuery, userId: stri
     `select ${PLAYER_JSON} as player, s.*
      from (select sr.player_id, ${STAT_COLUMNS} from seat_results sr where true${p.filters(query, userId)} group by sr.player_id) s
      join players p on p.id = s.player_id
-     join app_users u on u.id = p.created_by
+     left join groups pg on pg.id = p.group_id
      ${ORDER}, lower(p.name), p.id`,
     p.values,
   );
@@ -128,7 +132,7 @@ export async function factionStatsDetail(
        (select json_agg(b) from (
           select ${PLAYER_JSON} as player, s.*
           from (select sr.player_id, ${STAT_COLUMNS} from seat_results sr where sr.faction_id = ${id}${filters} group by sr.player_id) s
-          join players p on p.id = s.player_id join app_users u on u.id = p.created_by
+          join players p on p.id = s.player_id left join groups pg on pg.id = p.group_id
           ${ORDER}, lower(p.name), p.id) b) as breakdown,
        (select ${RESULTS_JSON} from seat_results sr where sr.faction_id = ${id}${filters}) as results
      from factions f where f.id = ${id}`,
@@ -163,7 +167,7 @@ export async function playerStatsDetail(
           join factions f on f.id = s.faction_id
           ${ORDER}, f.name) b) as breakdown,
        (select ${RESULTS_JSON} from seat_results sr where sr.player_id = ${id}${filters}) as results
-     from players p join app_users u on u.id = p.created_by where p.id = ${id}`,
+     from players p left join groups pg on pg.id = p.group_id where p.id = ${id}`,
     p.values,
   );
   if (!row) return undefined;

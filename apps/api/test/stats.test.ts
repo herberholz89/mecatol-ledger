@@ -1,4 +1,4 @@
-import { factionStatsDetailSchema, factionStatsSchema, playerStatsDetailSchema, playerStatsSchema, statsOverviewSchema, type GameInputDraft } from '@mecatol/shared';
+import { factionStatsDetailSchema, factionStatsSchema, myGroupSchema, playerStatsDetailSchema, playerStatsSchema, statsOverviewSchema, type CreateGameDraft } from '@mecatol/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { app } from '../src/app.js';
 import { closeTestPool, must, resetDatabase, TEST_DATABASE_URL, testPool } from './test-db.js';
@@ -51,6 +51,14 @@ async function call(method: string, path: string, opts: { as?: Who; body?: unkno
   return { status: res.status, body: text ? (JSON.parse(text) as unknown) : null };
 }
 
+/** Each user's personal group, created by the first `GET /groups`. */
+const groupOf = {} as Record<Who, number>;
+async function loadGroups(...users: Who[]) {
+  for (const who of users) {
+    groupOf[who] = must(myGroupSchema.array().parse((await call('GET', '/groups?mine=true', { as: who })).body)[0]).id;
+  }
+}
+
 describe.skipIf(!TEST_DATABASE_URL)('stats API', () => {
   const f: Record<string, number> = {};
   const p: Record<string, number> = {};
@@ -58,12 +66,13 @@ describe.skipIf(!TEST_DATABASE_URL)('stats API', () => {
   const pid = (name: string) => must(p[name], name);
 
   async function addPlayer(who: Who, name: string) {
-    p[name] = (must((await call('POST', '/players', { as: who, body: { name } })).body) as { id: number }).id;
+    p[name] = (must((await call('POST', '/players', { as: who, body: { groupId: groupOf[who], name } })).body) as { id: number }).id;
   }
 
   /** Seats as [player, faction, points]; the first seat wins. */
   async function logGame(who: Who, playedOn: string | null, seats: [string, string, number][]) {
-    const body: GameInputDraft = {
+    const body: CreateGameDraft = {
+      groupId: groupOf[who],
       playedOn,
       vpTarget: 10,
       endedEarly: false,
@@ -79,7 +88,7 @@ describe.skipIf(!TEST_DATABASE_URL)('stats API', () => {
     await resetDatabase();
     const { rows } = await testPool().query<{ id: number; name: string }>('select id, name from factions');
     for (const r of rows) f[r.name] = r.id;
-    for (const who of ['ana', 'ben'] as const) await call('GET', '/me', { as: who });
+    await loadGroups('ana', 'ben');
     for (const name of ['Cody', 'Marcus', 'Eric']) await addPlayer('ana', name);
     for (const name of ['Eve', 'Finn']) await addPlayer('ben', name);
 
@@ -166,7 +175,7 @@ describe.skipIf(!TEST_DATABASE_URL)('stats API', () => {
 
   it('details a player: totals and record by faction', async () => {
     const detail = playerStatsDetailSchema.parse((await call('GET', `/stats/players/${pid('Cody')}`)).body);
-    expect(detail.player).toMatchObject({ name: 'Cody', ownerName: null });
+    expect(detail.player).toMatchObject({ name: 'Cody', groupName: "Unnamed player's games" });
     expect(detail.totals).toMatchObject({ games: 3, wins: 2 });
     expect(detail.factions.map((r) => [r.faction.name, r.games, r.wins])).toEqual([
       ['Federation of Sol', 1, 1],
